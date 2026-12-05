@@ -97,18 +97,24 @@ Also update these URLs in:
 
 ## Contact Form
 
-The contact form (`/contact`) includes **front-end validation only**. It validates:
-- Name (required, min 2 characters)
-- Email (required, valid format)
-- Service selection (required)
-- Message (required, min 10 characters)
+The contact form (`/contact`) posts to a small Express + SQLite API that lives
+in **`server/`**. See [`server/README.md`](server/README.md) for the full API,
+configuration and sandbox deployment notes.
 
-**No backend is connected.** To make the form functional, integrate one of:
-- **Cloudflare Workers** — create a Worker that receives the form POST and sends email
-- **Formspree** — set a Formspree endpoint and change the form to submit via fetch
-- **EmailJS** — use EmailJS to send emails directly from the browser
+The frontend talks to it through `VITE_API_BASE_URL`:
 
-Until a backend is configured, the form clearly informs users to use the email address directly.
+```bash
+# .env.local — only needed when the API is running
+VITE_API_BASE_URL=https://3000-<machine-id>.<instabox-domain>
+```
+
+**When `VITE_API_BASE_URL` is unset the form falls back to its previous
+behaviour** (front-end validation, then a prompt to email directly), so the
+Cloudflare Pages deployment keeps working unchanged until you opt in.
+
+Front-end validation covers name (≥2), email format, service selection, subject
+(≤120) and message (10–5000). The server re-validates everything and adds
+per-IP rate limiting, a honeypot field and submit-timing checks.
 
 ## Deploy to Cloudflare Pages
 

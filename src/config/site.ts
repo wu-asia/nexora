@@ -11,6 +11,13 @@ export const SITE_CONFIG = {
   url: "https://nexora.example.com",
   // ↓ Change these to your real contact emails
   contactEmails: ["nexoranta@gmail.com", "admin@kristina.de5.net"],
+  /**
+   * Base URL of the contact form API (no trailing slash).
+   * Set via VITE_API_BASE_URL at build time. When empty, the contact form
+   * falls back to its previous behaviour (validate, then ask the visitor
+   * to email directly) so the site keeps working without a backend.
+   */
+  apiBaseUrl: (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, ""),
   // ↓ Optional: change or remove these
   social: {
     github: "",

@@ -40,6 +40,14 @@ pnpm-debug.log*
 .env.local
 .env.*.local
 
+# Backend: database files and local data must never be committed
+server/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+server/node_modules/
+
 # Cloudflare
 .wrangler/
 
