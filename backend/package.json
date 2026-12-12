@@ -1,0 +1,26 @@
+{
+  "name": "nexora-api",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Nexora backend: contact form + feedback & support centre API (Express + SQLite)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/*.test.js",
+    "test:drivers": "node --test test/driver-*.test.js",
+    "db:init": "node scripts/db-init.js",
+    "db:check": "node scripts/db-init.js --check"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^11.10.0"
+  }
+}

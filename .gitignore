@@ -3,10 +3,12 @@ node_modules/
 .pnp
 .pnp.js
 
-# Lock files - let Cloudflare resolve fresh
+# Lock files - let Cloudflare resolve fresh (frontend only)
 package-lock.json
 yarn.lock
 pnpm-lock.yaml
+# The backend is deployed with npm ci and needs a reproducible lock file.
+!backend/package-lock.json
 
 # Build output
 dist/
@@ -36,20 +38,26 @@ yarn-error.log*
 pnpm-debug.log*
 
 # Environment variables
+backend/.env
+backend/.env.*
 .env
 .env.local
 .env.*.local
 
 # Backend: database files and local data must never be committed
-server/data/
+backend/data/
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
-server/node_modules/
+backend/node_modules/
 
 # Cloudflare
 .wrangler/
+
+# Local agent workspace data (not part of the product)
+.workbuddy-ai/
+.workbuddy/
 
 # TypeScript build info
 *.tsbuildinfo
