@@ -75,7 +75,7 @@
 | 请求体 | `express.json({ limit: "64kb" })` + `requireJsonBody`（强制 `application/json`） |
 | 健康检查 | `GET/HEAD /health`：DB 探活 + schema 版本比对，200 / 503，不暴露路径与环境变量 |
 | CORS | 显式白名单 + 两个硬编码 origin（`nexora.christina.dpdns.org`、`nexora-lfb.pages.dev`），`credentials: true` |
-| 管理会话 | `HttpOnly` + `Path=/api/admin` + `SameSite=None; Secure`（生产默认）；CSRF 依赖 `Origin` 白名单 + `X-CSRF-Token` |
+| 管理会话 | `HttpOnly` + `Path=/api/admin` + `SameSite=None; Secure`（架构 A：跨站直连；架构 B 同源代理则改 `Lax`）；CSRF 依赖 `Origin` 白名单 + `X-CSRF-Token` |
 | 邮件 | 全局 `fetch` 调 Resend；`maskEmail()` 脱敏；不记录 key / body / 验证码；8 s 超时 |
 | 日志 | `console.*` → stdout/stderr；`LOG_LEVEL` 配置项存在但**未被消费**；无结构化日志、无访问日志、无告警 |
 
@@ -169,6 +169,19 @@ EMAIL_SEND_RATE_LIMIT_IP_WINDOW_SECONDS=3600
 BODY_LIMIT=64kb
 LOG_LEVEL=info
 ```
+
+**关于 `ADMIN_COOKIE_SAMESITE` 的 A/B 口径（2026-12 更新）**：模板中的
+`ADMIN_COOKIE_SAMESITE=None` + `ADMIN_COOKIE_SECURE=true` 对应**架构 A**——Cloudflare Pages
+前端（`nexora.christina.dpdns.org` / `nexora-lfb.pages.dev`）**跨站直连** `https://alexmike.lxi.be`，
+管理 Cookie 属第三方 Cookie。此时 `None` 与 `Secure` 必须成对出现，且 `None` 必须大写、不加引号
+（小写 `none` 会被原样下发并回退为 `Lax`）。已知限制：Chrome/Edge 桌面默认设置可用；
+Safari/iOS 由 WebKit 默认拦截第三方 Cookie，**不可用**；无痕模式或用户关闭 3PC 会丢弃 Cookie，
+表现为「登录 200、随后后台接口 401」。
+
+若将来改为**架构 B**（Pages Functions 同源代理 `/api`），浏览器与 API 同源，应改回
+`ADMIN_COOKIE_SAMESITE=Lax`，`ADMIN_COOKIE_SECURE` 仍保持 `true`（发布地址始终为 HTTPS）。
+两种架构的取值不可混用：按 B 的口径给 A 配置 `Lax` 会让管理后台登录成功但后续写操作被 Cookie 丢弃。
+修改后需冷启动 / 重启进程一次才生效（配置只在启动时读取）。
 
 **关于「Session Secret」的诚实说明**：当前架构**没有**独立的 `SESSION_SECRET`。管理会话 token 由 `crypto.randomBytes` 生成，数据库只存其 SHA-256；CSRF token 同理；需要签名的 form token 与 `emailProofToken` 使用 `FORM_SECRET`。因此本次**不新增**该变量，避免引入未被代码消费的死配置；若将来改为签名 Cookie 会话，再单独引入并轮换。
 
