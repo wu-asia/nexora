@@ -1,0 +1,166 @@
+import { openDatabase } from "./driver/index.js";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { config } from "../config/index.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const MIGRATIONS_DIR = path.join(__dirname, "migrations");
+
+/**
+ * Ordered migration list. Files are applied once and tracked by
+ * PRAGMA user_version.
+ *
+ * The list is explicit rather than readdir-based: a stray .sql file dropped
+ * into the migrations folder can never run by accident.
+ */
+const MIGRATIONS = [
+  { version: 1, file: "001_init.sql", name: "contact form baseline" },
+  { version: 2, file: "002_feedback.sql", name: "feedback & support centre" },
+  { version: 3, file: "003_email_verification.sql", name: "email verification" },
+  { version: 4, file: "004_admin_console.sql", name: "admin console foundation" },
+];
+
+const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+
+let db = null;
+
+function applyMigrations(database) {
+  const current = database.pragma("user_version", { simple: true });
+
+  if (current > LATEST_VERSION) {
+    throw new Error(
+      `Database schema version ${current} is newer than this build (${LATEST_VERSION}). ` +
+        `Refusing to start — upgrade the code or restore a matching database.`
+    );
+  }
+
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= current) continue;
+
+    const filePath = path.join(MIGRATIONS_DIR, migration.file);
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`Migration file missing: ${migration.file}`);
+    }
+
+    const sql = fs.readFileSync(filePath, "utf8");
+
+    // Each migration runs in one transaction: a failure rolls back cleanly and
+    // leaves user_version untouched, so it is retried on the next boot.
+    const apply = database.transaction(() => {
+      database.exec(sql);
+      database.pragma(`user_version = ${migration.version}`);
+    });
+
+    try {
+      apply();
+      console.log(
+        `[db] applied migration ${migration.version} (${migration.name})`
+      );
+    } catch (error) {
+      throw new Error(`Migration ${migration.file} failed: ${error.message}`);
+    }
+  }
+}
+
+/**
+ * Opens the database, applies pending migrations and returns the handle.
+ * Called before the server listens, so a broken schema fails at boot rather
+ * than on the first request.
+ */
+export function getDb() {
+  if (db) return db;
+
+  db = openDatabase(config.dbPath, config.dbDriver);
+
+  // WAL lets readers work during a write and survives abrupt shutdowns
+  // better than the default rollback journal.
+  db.pragma("journal_mode = WAL");
+  db.pragma("synchronous = NORMAL");
+  db.pragma("foreign_keys = ON");
+  db.pragma("busy_timeout = 5000");
+
+  applyMigrations(db);
+
+  return db;
+}
+
+/**
+ * Runs `fn` inside a SQLite transaction and returns its result.
+ *
+ * Note the double call: better-sqlite3's db.transaction() returns a wrapped
+ * function; it must be invoked to actually run. Passing a non-function or
+ * forgetting the invocation would silently yield undefined instead of the
+ * caller's value, so this helper exists to make that mistake impossible.
+ *
+ * Any extra arguments are forwarded to `fn`.
+ */
+export function transaction(fn, ...args) {
+  if (typeof fn !== "function") {
+    throw new TypeError("transaction(fn) expects a function");
+  }
+  return getDb().transaction(fn)(...args);
+}
+
+/**
+ * Readiness probe for /health. Returns false rather than throwing so the
+ * route can answer 503 without leaking the error text.
+ */
+export function isDbUp() {
+  try {
+    const row = getDb().prepare("SELECT 1 AS ok").get();
+    return row?.ok === 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Structural self-check used by `npm run db:check` and the test suite.
+ */
+export function inspectSchema() {
+  const database = getDb();
+
+  const expected = [
+    "administrators",
+    "admin_audit_log",
+    "admin_login_codes",
+    "admin_sessions",
+    "email_policy",
+    "email_policy_overrides",
+    "email_send_log",
+    "email_verification_codes",
+    "feedback",
+    "feedback_events",
+    "feedback_replies",
+  ];
+
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+
+  // Reports rows that violate a declared relation, and any page corruption.
+  const foreignKeyErrors = database.pragma("foreign_key_check");
+  const integrity = database.pragma("integrity_check", { simple: true });
+
+  return {
+    ok: integrity === "ok" && foreignKeyErrors.length === 0,
+    version: database.pragma("user_version", { simple: true }),
+    expectedVersion: LATEST_VERSION,
+    integrity,
+    tables,
+    missing: expected.filter((name) => !tables.includes(name)),
+    foreignKeyErrors,
+  };
+}
+
+export function closeDb() {
+  if (db) {
+    db.close();
+    db = null;
+  }
+}
+
+export { LATEST_VERSION };

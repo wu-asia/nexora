@@ -1,0 +1,58 @@
+# systemd USER unit — Nexora API（草案，未注册、未启用）
+# 目标位置：~/.config/systemd/user/nexora-api.service
+# 启用（授权后）：systemctl --user daemon-reload && systemctl --user enable --now nexora-api.service
+#
+# 选择 user unit 的实测依据：PID 1 = systemd 257；user@1000.service active；
+# Linger=yes；PM2 / supervisord 未安装；Docker 可用但不与 systemd 混用。
+# 注意：Restart=always 只能处理「进程崩溃」，无法对抗平台级挂起 / 480 分钟
+# 到点 / cooldown（届时整个沙箱冻结，systemd 一并停摆）。见报告第 2 节。
+
+[Unit]
+Description=Nexora API (Express + SQLite) on port 3001
+After=network-online.target
+Wants=network-online.target
+# 明确不引用、不依赖、不覆盖 ka-http.service（平台 keepalive，3000 端口）
+# 启动失败不要无限猛重启，给排障窗口（StartLimit* 属 [Unit] 段指令）。
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/data/nexora/app/backend
+
+# 秘密文件由 root/user 权限 600 保护，位于应用目录之外。
+# 这样 git status / 构建产物 / 日志都不会碰到它。
+EnvironmentFile=/data/nexora/secrets/api.env
+
+# 平台注入的浏览器自动化 shim 对 API 服务无用，清空。
+Environment=NODE_OPTIONS=
+# 绝不关闭出站 TLS 校验（仅为显式防御，实测 VPS 上本就不存在该变量）。
+Environment=NODE_TLS_REJECT_UNAUTHORIZED=
+# 出站 Resend 走平台代理，保留 CA 配置，否则证书校验失败。
+# 实测值（文件均存在）：
+Environment=NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/instabox-proxy.crt
+Environment=SSL_CERT_FILE=/run/instabox/secrets/ca-bundle.pem
+Environment=CURL_CA_BUNDLE=/run/instabox/secrets/ca-bundle.pem
+
+ExecStart=/usr/local/bin/node src/index.js
+
+# 异常退出后自动重启（进程崩溃 / 未捕获异常 / OOM）。
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+# 触发 index.js 已实现的优雅关闭：server.close -> closeDb -> exit(0)。
+KillSignal=SIGTERM
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nexora-api
+
+# 最小权限收敛（user unit 本就无 root）。
+NoNewPrivileges=true
+PrivateTmp=true
+# 注意：刻意不启用 ProtectSystem=strict。user unit 需要写 XDG_RUNTIME_DIR
+# (/run/user/1000)，且 better-sqlite3 原生模块加载路径较敏感；首次部署先保持
+# 简单可跑，稳定后再逐项评估强化，避免把「能启动」变成排障难题。
+
+[Install]
+WantedBy=default.target

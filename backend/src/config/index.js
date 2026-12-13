@@ -1,0 +1,255 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
+
+/**
+ * Configuration loading and validation.
+ *
+ * dotenv is loaded explicitly from the backend directory rather than through
+ * "dotenv/config": the config may be imported from a test file whose working
+ * directory differs, and an implicit relative .env lookup would then silently
+ * pick up nothing (or the wrong file).
+ *
+ * Everything is read once at startup and validated here so the rest of the
+ * code base never has to deal with missing or malformed values. Invalid
+ * configuration throws — the process refuses to start rather than running
+ * with an insecure default.
+ */
+
+const BACKEND_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../.."
+);
+
+dotenv.config({ path: path.join(BACKEND_ROOT, ".env") });
+
+function required(name) {
+  const value = process.env[name];
+  if (!value || !value.trim()) {
+    throw new Error(
+      `Missing required environment variable: ${name}. ` +
+        `Copy backend/.env.example to backend/.env and fill it in.`
+    );
+  }
+  return value.trim();
+}
+
+function optional(name, fallback = "") {
+  const value = process.env[name];
+  return value && value.trim() ? value.trim() : fallback;
+}
+
+/** Parses a positive integer env var, failing fast on garbage. */
+function int(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const raw = optional(name, String(fallback));
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}.`);
+  }
+  return parsed;
+}
+
+/** Parses a boolean env var: "1"/"true"/"yes" are true. */
+function bool(name, fallback) {
+  const raw = optional(name, "").toLowerCase();
+  if (!raw) return fallback;
+  return ["1", "true", "yes", "on"].includes(raw);
+}
+
+const isProduction = process.env.NODE_ENV === "production";
+
+// Placeholder values shipped in .env.example — refuse to start with them
+// in production, warn loudly in development.
+const PLACEHOLDERS = new Set([
+  "change-me-to-a-long-random-string",
+  "change-me-to-another-long-random-string",
+  "change-me-to-a-third-long-random-string",
+]);
+
+function secret(name, { missingOk = false } = {}) {
+  const value = missingOk ? optional(name, "") : required(name);
+  if (!value) return "";
+
+  if (PLACEHOLDERS.has(value)) {
+    const message =
+      `${name} is still set to its placeholder value. Generate a real secret, e.g. ` +
+      `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`;
+    if (isProduction) throw new Error(message);
+    console.warn(`[config] WARNING: ${message}`);
+  }
+  if (value.length < 16) {
+    throw new Error(`${name} must be at least 16 characters long.`);
+  }
+  return value;
+}
+
+const port = int("PORT", 3000, { min: 1, max: 65535 });
+
+const dbPath = path.resolve(optional("DB_PATH", "./data/nexora.db"));
+
+// SQLite driver selection. `auto` prefers the native driver and falls back to
+// Node's built-in node:sqlite when native bindings are unavailable. Explicit
+// values never fall back, so a production process cannot silently change
+// database semantics. Invalid values fail fast at boot.
+const DB_DRIVERS = new Set(["auto", "better-sqlite3", "node:sqlite"]);
+const dbDriver = optional("DB_DRIVER", "auto").toLowerCase();
+if (!DB_DRIVERS.has(dbDriver)) {
+  throw new Error(
+    `DB_DRIVER must be one of: ${[...DB_DRIVERS].join(", ")}. Got: ${dbDriver}`
+  );
+}
+
+// Ensure the database directory exists before SQLite tries to open the file.
+fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+
+const allowedOrigins = optional("ALLOWED_ORIGINS", "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+// Legacy static bearer token for the admin API. Kept as an emergency
+// channel and for existing integrations; an empty value switches it off.
+// The primary admin path is username/password + server-side sessions.
+const adminToken = optional("ADMIN_TOKEN", "");
+
+const publicOrigin = optional(
+  "PUBLIC_ORIGIN",
+  "https://nexora.christina.dpdns.org"
+).replace(/\/+$/, "");
+
+export const config = {
+  isProduction,
+  port,
+  dbPath,
+  dbDriver,
+  allowedOrigins,
+  publicOrigin,
+
+  // --- Admin ---
+  adminToken,
+  legacyAdminTokenEnabled: adminToken.length > 0 && bool("ADMIN_TOKEN_ENABLED", true),
+  // Sessions expire after this many seconds of inactivity.
+  adminSessionTtlSeconds: int("ADMIN_SESSION_TTL_SECONDS", 12 * 3600, {
+    min: 300,
+    max: 30 * 24 * 3600,
+  }),
+  // Absolute cap, regardless of activity. Forces a re-login.
+  adminSessionMaxTtlSeconds: int("ADMIN_SESSION_MAX_TTL_SECONDS", 7 * 24 * 3600, {
+    min: 3600,
+    max: 90 * 24 * 3600,
+  }),
+  // Login throttling.
+  loginMaxAttemptsPerIp: int("LOGIN_MAX_ATTEMPTS_PER_IP", 8, { min: 1 }),
+  loginIpWindowSeconds: int("LOGIN_IP_WINDOW_SECONDS", 900, { min: 1 }),
+  loginMaxAttemptsPerUser: int("LOGIN_MAX_ATTEMPTS_PER_USER", 10, { min: 1 }),
+  loginUserWindowSeconds: int("LOGIN_USER_WINDOW_SECONDS", 3600, { min: 1 }),
+  // The first owner is seeded from this address at boot (never from a client).
+  adminOwnerEmail: optional("ADMIN_OWNER_EMAIL", "nexoranta@gmail.com").toLowerCase(),
+  // Admin login codes are separate from visitor verification codes.
+  adminCodeTtlSeconds: int("ADMIN_CODE_TTL_SECONDS", 600, { min: 60 }),
+  adminCodeMaxAttempts: int("ADMIN_CODE_MAX_ATTEMPTS", 5, { min: 1, max: 20 }),
+  adminCodeResendCooldownSeconds: int("ADMIN_CODE_RESEND_COOLDOWN_SECONDS", 60, {
+    min: 0,
+  }),
+  // The SPA is served from a different site than the API in production, so
+  // the session cookie must be SameSite=None; Secure. In local development
+  // (same site) Lax is sufficient and works over plain HTTP.
+  adminCookieName: optional("ADMIN_COOKIE_NAME", "nexora_admin"),
+  adminCookieSecure: bool("ADMIN_COOKIE_SECURE", isProduction),
+  adminCookieSameSite: optional(
+    "ADMIN_COOKIE_SAMESITE",
+    isProduction ? "None" : "Lax"
+  ),
+
+  // --- Secrets ---
+  ipSalt: secret("IP_SALT"),
+  formSecret: secret("FORM_SECRET"),
+
+  // --- HTTP ---
+  logLevel: optional("LOG_LEVEL", "info"),
+  bodyLimit: optional("BODY_LIMIT", "64kb"),
+
+  // --- Anti-bot (shared by contact form and feedback forms) ---
+  // A submission faster than this is treated as automated.
+  minSubmitSeconds: int("MIN_SUBMIT_SECONDS", 3),
+  // Form tokens older than this are rejected (stale page).
+  maxFormAgeSeconds: int("MAX_FORM_AGE_SECONDS", 21600, { min: 60 }),
+
+  // --- Feedback limits (tunable so tests are deterministic) ---
+  feedbackRateLimitPerIp: int("FEEDBACK_RATE_LIMIT_PER_IP", 5),
+  feedbackRateLimitIpWindowSeconds: int("FEEDBACK_RATE_LIMIT_IP_WINDOW_SECONDS", 600, {
+    min: 1,
+  }),
+  feedbackRateLimitGlobal: int("FEEDBACK_RATE_LIMIT_GLOBAL", 200),
+  feedbackRateLimitGlobalWindowSeconds: int(
+    "FEEDBACK_RATE_LIMIT_GLOBAL_WINDOW_SECONDS",
+    3600,
+    { min: 1 }
+  ),
+  // Guessing a ticket reference costs a lookup: throttle it separately.
+  lookupRateLimitPerIp: int("LOOKUP_RATE_LIMIT_PER_IP", 30),
+  lookupRateLimitIpWindowSeconds: int("LOOKUP_RATE_LIMIT_IP_WINDOW_SECONDS", 600, {
+    min: 1,
+  }),
+
+  // --- Contact form limits (existing feature, unchanged defaults) ---
+  rateLimitPerIp: int("RATE_LIMIT_PER_IP", 3),
+  rateLimitIpWindowSeconds: int("RATE_LIMIT_IP_WINDOW_SECONDS", 600, { min: 1 }),
+  rateLimitGlobal: int("RATE_LIMIT_GLOBAL", 200),
+  rateLimitGlobalWindowSeconds: int("RATE_LIMIT_GLOBAL_WINDOW_SECONDS", 3600, {
+    min: 1,
+  }),
+
+  // --- Email verification (Resend) ---
+  //
+  // Both values are OPTIONAL on purpose. Making them required() would throw at
+  // import time, and since config is loaded by every test file, the entire
+  // suite (and any deployment that has not configured mail yet) would refuse
+  // to start. emailVerificationEnabled tells callers whether sending is
+  // possible; the endpoints answer 503 when it is false.
+  resendApiKey: optional("RESEND_API_KEY", ""),
+  resendFromEmail: optional("RESEND_FROM_EMAIL", ""),
+  resendApiBaseUrl: optional("RESEND_API_BASE_URL", "https://api.resend.com").replace(
+    /\/+$/,
+    ""
+  ),
+  // Hard ceiling on a single provider call, so a stalled connection cannot
+  // hold a request (and a worker) open indefinitely.
+  resendTimeoutMs: int("RESEND_TIMEOUT_MS", 8000, { min: 1000, max: 60000 }),
+
+  // Verification-code policy. Defaults match the agreed specification.
+  emailCodeLength: int("EMAIL_CODE_LENGTH", 6, { min: 4, max: 10 }),
+  emailCodeTtlSeconds: int("EMAIL_CODE_TTL_SECONDS", 600, { min: 60 }),
+  emailCodeMaxAttempts: int("EMAIL_CODE_MAX_ATTEMPTS", 5, { min: 1, max: 20 }),
+  emailCodeResendCooldownSeconds: int("EMAIL_CODE_RESEND_COOLDOWN_SECONDS", 300, {
+    min: 0,
+  }),
+  emailCodeDailyLimit: int("EMAIL_CODE_DAILY_LIMIT", 3, { min: 1 }),
+  // Per-IP ceiling on send requests. Deliberately lower than the per-email
+  // daily limit multiplied out — it exists to stop one host from cycling
+  // through many addresses, not to police a shared office NAT.
+  emailSendRateLimitPerIp: int("EMAIL_SEND_RATE_LIMIT_PER_IP", 10, { min: 1 }),
+  emailSendRateLimitIpWindowSeconds: int("EMAIL_SEND_RATE_LIMIT_IP_WINDOW_SECONDS", 3600, {
+    min: 1,
+  }),
+  // Verify attempts per IP. A 6-digit code has 10^6 possibilities, so this
+  // only needs to be loose enough for typos while still capping a sweep.
+  emailVerifyRateLimitPerIp: int("EMAIL_VERIFY_RATE_LIMIT_PER_IP", 20, { min: 1 }),
+  emailVerifyRateLimitIpWindowSeconds: int(
+    "EMAIL_VERIFY_RATE_LIMIT_IP_WINDOW_SECONDS",
+    900,
+    { min: 1 }
+  ),
+  // Lifetime of the proof token issued after a successful verification.
+  emailProofTtlSeconds: int("EMAIL_PROOF_TTL_SECONDS", 900, { min: 60 }),
+};
+
+/**
+ * Whether the Resend transport is configured. Checked at request time rather
+ * than at boot, because a backend without mail credentials must still serve
+ * every other feature.
+ */
+export function isEmailSendingConfigured(cfg = config) {
+  return cfg.resendApiKey.length > 0 && cfg.resendFromEmail.length > 0;
+}

@@ -51,16 +51,30 @@ nexora/
 │   │   ├── Footer.tsx       # Site footer
 │   │   ├── SEO.tsx          # Per-page meta tag updater
 │   │   ├── ServiceIcon.tsx  # Icon mapper component
-│   │   └── ScrollToTop.tsx  # Scroll restoration on route change
+│   │   ├── ScrollToTop.tsx  # Scroll restoration on route change
+│   │   ├── CodeInput.tsx    # 6-box verification code input
+│   │   └── support/         # Shared support-page UI pieces
+│   │       ├── EmailVerificationCard.tsx
+│   │       ├── StatusBadge.tsx
+│   │       └── TicketThread.tsx
+│   ├── api/
+│   │   ├── auth.ts          # Email verification API client + error mapping
+│   │   └── feedback.ts      # Ticket create/lookup/reply API client
 │   ├── config/
 │   │   └── site.ts          # ← EDIT: brand info, email, domain, services
 │   ├── hooks/
-│   │   └── useScrollReveal.ts  # Scroll-triggered animations
+│   │   ├── useScrollReveal.ts      # Scroll-triggered animations
+│   │   └── useEmailVerification.ts # Verification state machine
+│   ├── lib/
+│   │   ├── ticketCredentials.ts    # Tab-scoped credential storage
+│   │   └── ticketFormat.ts         # Status/type labels and time formatting
 │   ├── pages/
 │   │   ├── Home.tsx
 │   │   ├── About.tsx
 │   │   ├── Services.tsx
 │   │   ├── Contact.tsx
+│   │   ├── Support.tsx      # Create a ticket (/support)
+│   │   ├── Ticket.tsx       # Look up and reply (/ticket)
 │   │   ├── Privacy.tsx
 │   │   └── NotFound.tsx
 │   ├── App.tsx              # Root component + routes
@@ -70,6 +84,7 @@ nexora/
 ├── index.html               # HTML template with SEO meta tags
 ├── package.json
 ├── vite.config.ts
+├── vitest.config.ts         # Frontend test runner (jsdom)
 ├── tailwind.config.js
 ├── postcss.config.js
 ├── tsconfig.json            # Root (references app + node configs)
@@ -80,35 +95,176 @@ nexora/
 
 ## Configuration
 
-All site-wide configuration lives in **`src/config/site.ts`**. Update these values before deploying:
+Site-wide values live in **`src/config/site.ts`**:
 
-| Field | Description | Current Placeholder |
+| Field | Description | Current value |
 |---|---|---|
-| `SITE_CONFIG.url` | Your deployed domain | `https://nexora.example.com` |
-| `SITE_CONFIG.contactEmail` | Your contact email | `hello@nexora.example.com` |
-| `SITE_CONFIG.social.github` | GitHub URL | `https://github.com/nexora` |
-| `SITE_CONFIG.social.linkedin` | LinkedIn URL | `https://www.linkedin.com/company/nexora` |
-| `SITE_CONFIG.social.twitter` | Twitter URL (empty = hidden) | `""` |
+| `SITE_CONFIG.url` | Public site domain | `https://nexora.christina.dpdns.org` |
+| `SITE_CONFIG.contactEmails` | Contact mailboxes shown on `/contact` | `nexoranta@gmail.com`, `admin@kristina.de5.net` |
+| `SITE_CONFIG.social.twitter` | X URL (empty = hidden) | `https://x.com/nexoranta` |
+| `SITE_CONFIG.social.instagram` | Instagram URL (empty = hidden) | `https://instagram.com/nexoranta` |
+| `SITE_CONFIG.apiBaseUrl` | Backend base URL, from `VITE_API_BASE_URL` at build time | empty by default |
 
-Also update these URLs in:
-- `public/robots.txt` — replace `https://nexora.example.com`
-- `public/sitemap.xml` — replace all `https://nexora.example.com` entries
-- `index.html` — replace `og:url` value
+`SITE_CONFIG.url` is kept in sync with the backend `PUBLIC_ORIGIN` default and with `index.html`, `public/robots.txt`, `public/sitemap.xml`. **Confirm the final public domain before go-live** — this value is currently inherited from the backend configuration, not from a verified deployment.
 
-## Contact Form
+Create `.env.local` at the repository root only when the API is available:
 
-The contact form (`/contact`) includes **front-end validation only**. It validates:
-- Name (required, min 2 characters)
-- Email (required, valid format)
-- Service selection (required)
-- Message (required, min 10 characters)
+```bash
+VITE_API_BASE_URL=https://3000-<machine-id>.<instabox-domain>
+```
 
-**No backend is connected.** To make the form functional, integrate one of:
-- **Cloudflare Workers** — create a Worker that receives the form POST and sends email
-- **Formspree** — set a Formspree endpoint and change the form to submit via fetch
-- **EmailJS** — use EmailJS to send emails directly from the browser
+When it is empty, the contact form keeps its static-site behaviour (validate, then ask the visitor to email directly), and the support pages show a clear “service not configured” notice instead of submitting.
 
-Until a backend is configured, the form clearly informs users to use the email address directly.
+## Contact Form & Email Verification
+
+The contact form (`/contact`) posts to the Express + SQLite API in **`backend/`**.
+See [`backend/README.md`](backend/README.md) for the full API, configuration and
+sandbox deployment notes.
+
+When `VITE_API_BASE_URL` is set, the form requires email verification before it
+submits:
+
+1. Visitor enters an address; the form calls `POST /api/auth/email/send-code`.
+2. A 6-digit code is emailed via Resend. It is valid for 10 minutes, single-use,
+   and limited to 5 wrong attempts.
+3. `POST /api/auth/email/verify-code` exchanges the code for a server-signed
+   `emailProofToken`. The token is bound to that address and expires in 15 minutes.
+4. Only after success does the form allow `POST /api/contact`.
+
+The frontend sends `emailProofToken` with every `/api/contact` submission, and
+the backend verifies its signature, address binding and expiry before writing
+a row. The token is bound to one address; changing the email in the form
+invalidates the frontend verification state, and the backend would reject the
+old token anyway. The proof is currently **not one-time-use** — only the
+verification code is.
+
+Front-end validation covers name (≥2), email format, service selection, subject
+(≤120) and message (10–5000). The server re-validates everything and adds
+per-IP rate limiting, a honeypot field and submit-timing checks.
+
+## Support Center & Tickets
+
+Two visitor-facing pages were added on top of the existing feedback API:
+
+| Route | Purpose |
+|---|---|
+| `/support` | Create a ticket: verified email, type, title, description, optional name |
+| `/ticket` | Look up a ticket with reference + access token, read the thread and reply |
+
+**Workflow.** `/support` reuses the same `useEmailVerification` hook and code
+input as the contact form. A ticket carrying an email address must include the
+server-signed `emailProofToken`; `/api/feedback` verifies its signature, address
+binding and expiry before writing a row. Anonymous API submissions remain
+supported for backward compatibility, but this frontend always supplies email.
+
+On success the page shows the ticket reference and the access token **once**.
+The token is shown in the UI and stored only in `sessionStorage` for the current
+tab, never in the URL, `localStorage`, console output or analytics. `/ticket`
+restores that pair after a refresh and fetches the ticket contents from the
+server again. All credentials travel in POST bodies.
+
+A ticket in `closed` state cannot be replied to from the UI. The backend itself
+would reopen it on a valid visitor reply, so this is an intentional frontend
+restriction. Administrators can reopen explicitly from the console.
+
+### API overview
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | none | Liveness + DB/schema readiness |
+| `GET` | `/api/contact/token` | none | Signed anti-bot timestamp |
+| `POST` | `/api/contact` | `emailProofToken` in body | Submit a contact message |
+| `GET` | `/api/feedback/types` | none | Ticket types and field limits |
+| `GET` | `/api/feedback/token` | none | Signed anti-bot timestamp (feedback purpose) |
+| `POST` | `/api/feedback` | `emailProofToken` when email is supplied | Create a support ticket |
+| `POST` | `/api/feedback/lookup` | reference + accessToken | Read a ticket and public thread |
+| `POST` | `/api/feedback/reply` | reference + accessToken | Add a visitor reply |
+| `POST` | `/api/auth/email/send-code` | none | Email a verification code |
+| `POST` | `/api/auth/email/verify-code` | none | Verify a code, receive `emailProofToken` |
+| `GET/PATCH` | `/api/admin/messages` | Bearer (optional) | Legacy contact-message admin API |
+| `POST` | `/api/admin/auth/send-code` | whitelisted email | Email a one-time admin login code |
+| `POST` | `/api/admin/auth/verify-code` | code | Create an HttpOnly session, return CSRF token |
+| `GET` | `/api/admin/auth/me` | session | Restore console state |
+| `POST` | `/api/admin/auth/logout` | session + CSRF | Revoke the session |
+| `GET` | `/api/admin/console/*` | session | Dashboard, tickets, users, mail, admins, audit |
+
+The console lives at `/admin` and uses its own shell (no public navigation).
+All console writes require a CSRF header; role checks are enforced server-side.
+
+### Admin console
+
+| Path | Purpose |
+|---|---|
+| `/admin/login` | Email + one-time code login |
+| `/admin` | Dashboard: ticket counts, mail stats, recent activity |
+| `/admin/tickets` | Ticket search/filter, detail, public replies, internal notes, status |
+| `/admin/users` | Contact email, ticket counts and history |
+| `/admin/mail` | Send ledger, per-address quotas, policy and exceptions |
+| `/admin/admins` | Administrator whitelist and roles (Owner only) |
+| `/admin/audit` | Privileged-action log (Owner only) |
+
+The first owner is seeded from `ADMIN_OWNER_EMAIL` on boot; the configured
+address receives a per-address sending exception (no daily cap or cooldown),
+while the IP limiter and global switch still apply. Add further administrators
+from `/admin/admins`. The visitor `emailProofToken` cannot open an admin session.
+
+## Testing
+
+```bash
+npm --prefix backend test          # backend suite (node:test)
+npm --prefix backend run db:check  # schema, integrity and foreign keys
+npm test                           # frontend suite (Vitest + Testing Library)
+npm run build                      # production frontend build
+npx tsc --noEmit -p tsconfig.app.json
+```
+
+Latest run on this branch: **267 backend tests, 267 pass** and **33 frontend
+tests, 33 pass**. Verification-code and admin login tests stub the Resend
+endpoint, so no real email is sent by either suite. Frontend tests exercise the
+API clients, tab-scoped credential storage, both support pages, the admin login
+and ticket console, duplicate-submit guards, closed-ticket restrictions, mobile
+viewport rendering and refresh recovery.
+
+## Database
+
+Migrations live in `backend/src/database/migrations/` and are applied in order,
+tracked by SQLite `PRAGMA user_version`:
+
+| Version | File | Adds |
+|---|---|---|
+| 1 | `001_init.sql` | Contact messages, fixed-window rate limits |
+| 2 | `002_feedback.sql` | Administrators, sessions, audit log, tickets, replies, events |
+| 3 | `003_email_verification.sql` | Verification codes (hash only), send ledger |
+| 4 | `004_admin_console.sql` | Admin email identities, CSRF/revocation columns, login codes, email policy |
+
+Run `npm --prefix backend run db:init` to create/upgrade the database and
+`npm --prefix backend run db:check` to verify structure. Database files are
+gitignored; never commit them.
+
+## Deployment preparation
+
+1. Configure `backend/.env` from `.env.example` with real secrets, `DB_PATH`,
+   `ALLOWED_ORIGINS`, `PUBLIC_ORIGIN`, `ADMIN_OWNER_EMAIL`, and the two
+   optional Resend values. Set `ADMIN_COOKIE_SAMESITE=None` and
+   `ADMIN_COOKIE_SECURE=true` when the SPA and API are on different sites.
+2. Install backend dependencies with `npm ci` (the lock file is committed) and
+   run `npm run db:init`. This seeds the owner account and its sending exception.
+3. Start the API, publish its HTTPS port, then set `VITE_API_BASE_URL` to that
+   URL and rebuild the frontend.
+4. Deploy `dist/` to Cloudflare Pages. `public/_redirects` keeps SPA routes
+   working. Sign in at `/admin/login` to verify the cookie/CSRF configuration.
+
+Do not put `.env`, database files, tokens or private keys under version control.
+
+## Roadmap / 待确认事项
+
+- Confirm the final public domain (currently inherited from backend `PUBLIC_ORIGIN`).
+- Make `emailProofToken` single-use; it is currently a replayable stateless HMAC.
+- `emailProofToken` replay protection for the console is out of scope: the
+  admin session uses independent one-time login codes and is not affected.
+- The seeded owner sending exception keeps the IP limiter and global switch;
+  confirm this is the intended abuse trade-off before go-live.
+- The current Resend key is send-only; it cannot query domains or message status.
 
 ## Deploy to Cloudflare Pages
 
@@ -164,7 +320,7 @@ git push -u origin main
 - **Open Graph:** Configured in `index.html`, updated per page
 - **robots.txt:** Located in `public/robots.txt`
 - **sitemap.xml:** Located in `public/sitemap.xml`
-- **URL structure:** Clean paths (`/`, `/about`, `/services`, `/contact`, `/privacy`)
+- **URL structure:** Clean paths (`/`, `/about`, `/services`, `/contact`, `/support`, `/ticket`, `/privacy`)
 
 ## License
 

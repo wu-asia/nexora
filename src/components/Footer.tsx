@@ -118,6 +118,16 @@ export default function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/support" className="text-slate-400 transition-colors hover:text-brand-400">
+                  Support Center
+                </Link>
+              </li>
+              <li>
+                <Link to="/ticket" className="text-slate-400 transition-colors hover:text-brand-400">
+                  My Tickets
+                </Link>
+              </li>
+              <li>
                 <Link to="/privacy" className="text-slate-400 transition-colors hover:text-brand-400">
                   Privacy Policy
                 </Link>
