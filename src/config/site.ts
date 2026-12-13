@@ -7,8 +7,9 @@ export const SITE_CONFIG = {
   tagline: "IT Consulting & Technology Solutions",
   description:
     "Nexora provides IT consulting, software development, technical support, and technology solutions to help individuals and businesses solve technical challenges and build better digital experiences.",
-  // ↓ Change this to your real domain after deployment
-  url: "https://nexora.example.com",
+  // Keep in sync with backend PUBLIC_ORIGIN (used in ticket links).
+  // Confirm this is the final public domain before go-live.
+  url: "https://nexora.christina.dpdns.org",
   // ↓ Change these to your real contact emails
   contactEmails: ["nexoranta@gmail.com", "admin@kristina.de5.net"],
   /**
@@ -26,6 +27,15 @@ export const SITE_CONFIG = {
     instagram: "https://instagram.com/nexoranta",
   },
 };
+
+/**
+ * Reads the API base at call time rather than at module load.
+ * This keeps the support pages testable with a stubbed environment and avoids
+ * a stale empty base when the build variable changes between renders.
+ */
+export function getApiBaseUrl(): string {
+  return (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
+}
 
 export type ServiceId =
   | "it-consulting"

@@ -1,7 +1,18 @@
 import { useState, useEffect, useRef, type FormEvent } from "react";
-import { Mail, Send, AlertCircle, CheckCircle2, Info, Loader2 } from "lucide-react";
+import {
+  Mail,
+  Send,
+  AlertCircle,
+  CheckCircle2,
+  Info,
+  Loader2,
+  ShieldCheck,
+  RefreshCw,
+} from "lucide-react";
 import SEO from "../components/SEO";
+import CodeInput from "../components/CodeInput";
 import { useScrollReveal } from "../hooks/useScrollReveal";
+import { useEmailVerification } from "../hooks/useEmailVerification";
 import { SITE_CONFIG, SERVICES } from "../config/site";
 
 interface FormErrors {
@@ -43,6 +54,22 @@ export default function Contact() {
   const [honeypot, setHoneypot] = useState("");
   // Signed timestamp issued by the API, used for anti-bot submit timing.
   const formTokenRef = useRef<string>("");
+
+  // Email verification step. Only active when an API is configured — without
+  // one there is nothing to verify against, and the form keeps its original
+  // static behaviour.
+  const normalizedEmail = formData.email.trim().toLowerCase();
+  const verification = useEmailVerification({ email: normalizedEmail });
+
+  // UI state alone is never authoritative. The proof returned by the server
+  // is bound to one address, so it must match the address currently in the
+  // form before the submission is allowed.
+  const emailProofReady =
+    verification.isVerified && verification.verifiedEmail === normalizedEmail;
+
+  // Drives the "please verify first" nudge when the visitor tries to submit
+  // without completing the step.
+  const [needsVerification, setNeedsVerification] = useState(false);
 
   // Fetch a fresh token when the form mounts. Failure is non-fatal:
   // it only means the timing check will reject the submission until reload.
@@ -118,8 +145,23 @@ export default function Contact() {
     e.preventDefault();
 
     if (status === "submitting") return;
+
+    // Verification runs before the full-field validation so the visitor is
+    // told about the blocking step first, not about a field further down the
+    // form they have not reached yet.
+    if (API_BASE && !emailProofReady) {
+      setNeedsVerification(true);
+      // If the address itself is fine and a code has not been requested,
+      // start that for them rather than just showing a warning.
+      if (formData.email.trim() && !errors.email && verification.phase === "idle") {
+        void verification.requestCode();
+      }
+      return;
+    }
+
     if (!validate()) return;
 
+    setNeedsVerification(false);
     setSubmitError("");
 
     // No API configured — keep the original static-site behaviour
@@ -141,6 +183,7 @@ export default function Contact() {
           ...formData,
           website: honeypot,
           formToken: formTokenRef.current,
+          emailProofToken: verification.proofToken,
         }),
       });
 
@@ -148,6 +191,10 @@ export default function Contact() {
         setStatus("success");
         setFormData({ name: "", email: "", service: "", subject: "", message: "" });
         setHoneypot("");
+        // The proof was tied to the address just submitted; a fresh message
+        // needs a fresh verification.
+        verification.reset();
+        setNeedsVerification(false);
         return;
       }
 
@@ -165,6 +212,21 @@ export default function Contact() {
         setSubmitError(
           "Too many submissions. Please wait a few minutes and try again."
         );
+        return;
+      }
+
+      // The server is the final authority on proof validity. If it rejects
+      // the token, discard the whole verification step instead of leaving the
+      // form in a state that will keep failing on every submit.
+      if (
+        body?.error === "email_verification_required" ||
+        body?.error === "email_verification_invalid" ||
+        body?.error === "email_verification_expired"
+      ) {
+        verification.reset();
+        setNeedsVerification(true);
+        setStatus("error");
+        setSubmitError(body.message || "邮箱验证已失效，请重新验证后再提交。");
         return;
       }
 
@@ -390,6 +452,120 @@ export default function Contact() {
                           {errors.email}
                         </p>
                       )}
+
+                      {/* Email verification — shown only when a backend is
+                          configured. Sits inside the Email field so the
+                          relationship to the address above is obvious. */}
+                      {API_BASE && (
+                        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                          {verification.phase === "verified" ? (
+                            <div className="flex items-start gap-2.5">
+                              <ShieldCheck className="mt-0.5 h-4 w-4 flex-shrink-0 text-green-600" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-green-800">
+                                  邮箱已验证
+                                </p>
+                                <p className="mt-0.5 break-all text-xs text-green-700">
+                                  {normalizedEmail}
+                                </p>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-xs font-medium text-slate-700">
+                                  {verification.phase === "awaiting" ||
+                                  verification.phase === "verifying"
+                                    ? `验证码已发送至 ${normalizedEmail}`
+                                    : "请先验证邮箱地址"}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => void verification.requestCode()}
+                                  disabled={
+                                    verification.phase === "sending" ||
+                                    verification.cooldown > 0 ||
+                                    !formData.email.trim() ||
+                                    !!errors.email
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-brand-600 transition-colors hover:bg-brand-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent"
+                                >
+                                  {verification.phase === "sending" ? (
+                                    <>
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      发送中...
+                                    </>
+                                  ) : verification.cooldown > 0 ? (
+                                    <>
+                                      <RefreshCw className="h-3 w-3" />
+                                      {verification.cooldown}s 后可重发
+                                    </>
+                                  ) : verification.phase === "idle" ? (
+                                    <>
+                                      <Mail className="h-3 w-3" />
+                                      发送验证码
+                                    </>
+                                  ) : (
+                                    <>
+                                      <RefreshCw className="h-3 w-3" />
+                                      重新发送
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+
+                              {(verification.phase === "awaiting" ||
+                                verification.phase === "verifying") && (
+                                <div className="mt-3 space-y-2.5">
+                                  <CodeInput
+                                    value={verification.code}
+                                    onChange={verification.setCode}
+                                    onComplete={(value) => void verification.submitCode(value)}
+                                    disabled={verification.phase === "verifying"}
+                                    invalid={!!verification.error}
+                                    autoFocus
+                                  />
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-[11px] text-slate-500">
+                                      验证码 10 分钟内有效，仅可使用一次
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => void verification.submitCode()}
+                                      disabled={verification.phase === "verifying"}
+                                      className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                    >
+                                      {verification.phase === "verifying" ? "验证中..." : "验证"}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {verification.error && (
+                                <p
+                                  role="alert"
+                                  className="mt-2 flex items-start gap-1 text-xs text-red-600"
+                                >
+                                  <AlertCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
+                                  <span>{verification.error}</span>
+                                </p>
+                              )}
+
+                              {needsVerification &&
+                                !verification.error &&
+                                verification.phase === "idle" && (
+                                  <p
+                                    role="alert"
+                                    className="mt-2 flex items-start gap-1 text-xs text-amber-700"
+                                  >
+                                    <AlertCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
+                                    <span>请先完成邮箱验证再提交表单。</span>
+                                  </p>
+                                )}
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* Service */}
@@ -503,6 +679,11 @@ export default function Contact() {
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
                           Sending...
+                        </>
+                      ) : API_BASE && !emailProofReady ? (
+                        <>
+                          <ShieldCheck className="h-4 w-4" />
+                          Verify Email to Send
                         </>
                       ) : (
                         <>
