@@ -1,0 +1,20 @@
+# systemd USER timer — Nexora 每日备份（草案，未注册、未启用）
+# 目标位置：~/.config/systemd/user/nexora-backup.timer
+# 启用（授权后）：systemctl --user enable --now nexora-backup.timer
+#
+# 重要限制（已在报告中说明）：
+#  - 沙箱挂起 / cooldown 期间 timer 不会触发，属监控与备份盲区。
+#  - Persistent=true 只保证恢复后补跑一次，不构成、也不得被用作活动租约。
+#  - 备份目录仍在 /data 这一块盘上；整机丢失即数据全失，必须再配异地副本。
+
+[Unit]
+Description=Daily Nexora database backup
+
+[Timer]
+OnCalendar=*-*-* 03:17:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+Unit=nexora-backup.service
+
+[Install]
+WantedBy=timers.target

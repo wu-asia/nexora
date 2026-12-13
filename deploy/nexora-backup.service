@@ -1,0 +1,20 @@
+# systemd USER oneshot — Nexora 数据库在线备份（草案，未注册、未启用）
+# 目标位置：~/.config/systemd/user/nexora-backup.service
+# 由 nexora-backup.timer 触发；也可手动：systemctl --user start nexora-backup.service
+#
+# 合规说明：这是数据保护任务，不是保活机制。它不产生对外请求、不唤醒沙箱、
+# 不改变空闲计时；沙箱挂起期间 timer 不触发，Persistent=true 仅表示恢复后补跑一次。
+
+[Unit]
+Description=Nexora SQLite consistent online backup
+After=nexora-api.service
+Wants=nexora-api.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/nexora/app/backend
+EnvironmentFile=/data/nexora/secrets/api.env
+ExecStart=/usr/bin/python3 /data/nexora/app/backend/scripts/backup.py
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nexora-backup
