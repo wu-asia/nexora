@@ -6,8 +6,11 @@
  *   - the visitor emailProofToken cannot start an admin session;
  *   - the login flow has its own throttles and audit trail.
  *
- * The password_hash column is retained for legacy accounts. New accounts are
- * email-first and receive a random hash that no password path can satisfy.
+ * The console supports two sign-in methods for the same allow-list:
+ *   - a six-digit code emailed to the address (the default), and
+ *   - a password, for accounts where an operator has explicitly set one with
+ *     `npm run admin:password`. Accounts that were never given a password keep
+ *     the `random$...` placeholder, which no password can satisfy.
  */
 
 import crypto from "node:crypto";
@@ -17,6 +20,7 @@ import * as adminRepo from "../repositories/admins.js";
 import * as codeRepo from "../repositories/adminLoginCodes.js";
 import * as policyRepo from "../repositories/emailPolicy.js";
 import { sendEmail, maskEmail } from "./mailer.js";
+import { hashPassword, hasUsablePasswordHash, verifyPassword } from "../utils/password.js";
 import { AppError } from "../utils/errors.js";
 
 const HASH_DOMAIN = "admin-login";
@@ -218,6 +222,78 @@ export function verifyAdminCode({ email, code }) {
 
   adminRepo.markEmailVerified(admin.id);
   return adminRepo.findAdminById(admin.id);
+}
+
+/**
+ * A hash used to spend the same CPU time when the address does not exist.
+ *
+ * Generated once per process from random bytes, so nothing secret is stored in
+ * the source tree and an unknown address cannot be distinguished from a wrong
+ * password by timing alone.
+ */
+let decoyHashPromise = null;
+function decoyHash() {
+  if (!decoyHashPromise) {
+    decoyHashPromise = hashPassword(crypto.randomBytes(24).toString("base64url"));
+  }
+  return decoyHashPromise;
+}
+
+/**
+ * Selects the hash used for one password derivation. An unusable stored value
+ * (NULL, malformed, or the legacy `random$...` placeholder) falls back to the
+ * decoy so every failure path spends the same scrypt cost.
+ */
+export async function verificationHashFor(admin) {
+  return admin && hasUsablePasswordHash(admin.password_hash)
+    ? admin.password_hash
+    : await decoyHash();
+}
+
+/**
+ * Password sign-in for allow-listed administrators.
+ *
+ * Every failure — unknown address, disabled account, no password configured,
+ * wrong password — surfaces as the same 401 `invalid_credentials`, so the
+ * endpoint cannot be used to enumerate administrator addresses. The caller
+ * (the route) owns rate limiting; this function only verifies and issues a
+ * session.
+ */
+export async function loginWithPassword({
+  email,
+  password,
+  ipHash = null,
+  userAgent = null,
+}) {
+  const admin = adminRepo.findAdminByEmail(email);
+
+  // Always spend one scrypt verification: a real stored hash for accounts
+  // that have one, the process decoy for unknown addresses and for records
+  // whose hash is unusable (legacy `random$...` placeholders, NULLs or
+  // malformed values). The old `||` shortcut skipped hashing for placeholders
+  // and leaked account state through response time.
+  const stored = await verificationHashFor(admin);
+  const verified = await verifyPassword(password, stored);
+  const ok = Boolean(admin) && !admin.disabled && verified;
+
+  if (!ok) {
+    throw new AppError("invalid_credentials", {
+      status: 401,
+      message: "That email address and password do not match an administrator account.",
+    });
+  }
+
+  const session = createSession(admin, { ipHash, userAgent });
+  adminRepo.insertAudit({
+    adminId: admin.id,
+    action: "admin_password_login",
+    targetType: "admin",
+    targetId: String(admin.id),
+    // Never the password, never its length, never a prefix.
+    detail: { role: admin.role, method: "password" },
+    ipHash,
+  });
+  return session;
 }
 
 /** Creates a server-side session. Only digests of both tokens are stored. */

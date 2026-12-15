@@ -185,6 +185,22 @@ Safari/iOS 由 WebKit 默认拦截第三方 Cookie，**不可用**；无痕模�
 
 **关于「Session Secret」的诚实说明**：当前架构**没有**独立的 `SESSION_SECRET`。管理会话 token 由 `crypto.randomBytes` 生成，数据库只存其 SHA-256；CSRF token 同理；需要签名的 form token 与 `emailProofToken` 使用 `FORM_SECRET`。因此本次**不新增**该变量，避免引入未被代码消费的死配置；若将来改为签名 Cookie 会话，再单独引入并轮换。
 
+**关于管理员密码登录（2026-12 新增，可选）**：除邮箱验证码外，`/admin/login` 增加了密码登录页签，后端为 `POST /api/admin/auth/password`。**没有新增环境变量**，也不存在全局默认密码：某个地址能否用密码登录，仅取决于该账号的 `administrators.password_hash` 是否为真实 scrypt 哈希。播种账号默认写入 `random$...` 占位哈希，任何密码都无法满足。
+
+设置方式（**只在目标机器上执行，密码不要写进 shell 历史以外的任何文件**）：
+
+```bash
+cd /opt/nexora/backend          # 按实际部署路径
+# 交互输入（推荐）：两次输入，均不回显
+npm run admin:password -- nexoranta@gmail.com --username nexoranta
+# 或非交互：密码来自环境变量
+NEXORA_ADMIN_PASSWORD='<强密码>' npm run admin:password -- nexoranta@gmail.com --username nexoranta
+```
+
+命令会：校验密码字符范围（可打印 ASCII）与长度（10–200）→ 生成 scrypt 哈希（`scrypt$16384$8$1$salt$key`）→ 地址不在白名单时**同时创建** administrators 行 → 写审计 `admin_password_created` / `admin_password_reset`。明文密码不落库、不进日志、不打印。
+
+安全口径：失败一律返回同一个 `401 invalid_credentials`（不区分未知地址 / 禁用账号 / 未设密码 / 密码错误）；密码登录与验证码登录**共用**同一组 IP 与单账号限流；审计只记录 `method=password`。密码登录属于**较弱因子**，如需关闭某账号的密码通道，把其 `password_hash` 改回 `random$<64 hex>` 即可（或删除该账号），不影响验证码登录。
+
 ### 2.3 必须保持一致的四处
 
 `PUBLIC_ORIGIN` ↔ `SITE_CONFIG.url`（`src/config/site.ts`）↔ `index.html` og:url ↔ `robots.txt`/`sitemap.xml`；

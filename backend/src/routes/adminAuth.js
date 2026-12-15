@@ -12,6 +12,7 @@ import {
   revokeSessionById,
   sendAdminCode,
   verifyAdminCode,
+  loginWithPassword,
 } from "../services/adminAuth.js";
 import { hashIp } from "../utils/token.js";
 import { isValidEmail, normalizeEmail } from "../utils/validation.js";
@@ -66,6 +67,28 @@ function requireCode(req, _res, next) {
   return next();
 }
 
+/**
+ * Only sanity-checks that a password was supplied.
+ *
+ * The character rules from utils/credentials.js are deliberately NOT applied
+ * here: sign-in must answer "wrong credentials" rather than teach a caller
+ * which characters the stored password uses. A length ceiling keeps an absurd
+ * body from reaching the hash function.
+ */
+function requirePassword(req, _res, next) {
+  const value = req.body?.password;
+  if (typeof value !== "string" || value.length === 0 || value.length > 200) {
+    return next(
+      new AppError("validation_failed", {
+        status: 400,
+        message: "Enter your administrator password.",
+        fields: { password: "Enter your administrator password." },
+      })
+    );
+  }
+  return next();
+}
+
 /** POST /api/admin/auth/send-code — whitelisted address only. */
 router.post("/send-code", loginIpLimit, loginUserLimit, requireEmail, async (req, res, next) => {
   try {
@@ -97,6 +120,37 @@ router.post("/verify-code", loginIpLimit, loginUserLimit, requireEmail, requireC
       detail: { role: admin.role },
       ipHash: ipOf(req),
     });
+
+    res.set("Set-Cookie", sessionCookie(session.token, config.adminSessionTtlSeconds));
+    return res.json({
+      ok: true,
+      admin: session.admin,
+      csrfToken: session.csrfToken,
+      expiresInSeconds: session.expiresInSeconds,
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+/**
+ * POST /api/admin/auth/password — password sign-in for allow-listed accounts.
+ *
+ * The password is never echoed, trimmed or length-logged. Only the two locked
+ * down limits below apply; both are shared with the code flow so an attacker
+ * cannot double their attempt budget by switching methods.
+ */
+router.post("/password", loginIpLimit, loginUserLimit, requireEmail, requirePassword, async (req, res, next) => {
+  try {
+    const session = await loginWithPassword({
+      email: req.adminEmail,
+      password: req.body.password,
+      ipHash: ipOf(req),
+      userAgent: (req.get("user-agent") || "").slice(0, 300),
+    });
+
+    reset(`admin-login-ip:${ipOf(req)}`);
+    reset(`admin-login-user:${req.adminEmail}`);
 
     res.set("Set-Cookie", sessionCookie(session.token, config.adminSessionTtlSeconds));
     return res.json({
