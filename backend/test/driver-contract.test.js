@@ -151,7 +151,7 @@ for (const driver of drivers) {
       assert.throws(() => db.prepare("SELECT 1").all());
     });
 
-    test("migrations 1-4 apply and survive reopen", (t) => {
+    test("migrations 1-5 apply and survive reopen", (t) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), `nexora-migrations-${driver.replace(/:/, "-")}-`));
       t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
       const dbPath = path.join(dir, "app.db");
@@ -185,7 +185,7 @@ for (const driver of drivers) {
         .filter((line) => line.startsWith("{"))
         .at(-1);
       assert.deepEqual(JSON.parse(firstJson), {
-        version: 4,
+        version: 5,
         ok: true,
         missing: 0,
         integrity: "ok",
@@ -203,7 +203,7 @@ for (const driver of drivers) {
         .split(/\r?\n/)
         .filter((line) => line.startsWith("{"))
         .at(-1);
-      assert.deepEqual(JSON.parse(secondJson), { version: 4, ok: true });
+      assert.deepEqual(JSON.parse(secondJson), { version: 5, ok: true });
     });
   });
 }

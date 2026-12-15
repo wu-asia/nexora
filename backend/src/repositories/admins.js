@@ -35,15 +35,26 @@ export function findAdminByEmail(email) {
  * Creates an email-first account. `password_hash` stays NOT NULL for backward
  * compatibility; a random digest means the legacy password path cannot be
  * used for this account.
+ *
+ * `username` defaults to the address (the pre-existing behaviour for accounts
+ * created before usernames were user-chosen). When the console supplies one it
+ * is stored exactly as typed — uniqueness is enforced case-insensitively by
+ * idx_admin_username_nocase, not by rewriting the value.
  */
-export function insertAdminByEmail({ email, displayName = null, role = "admin", passwordHash }) {
+export function insertAdminByEmail({
+  email,
+  username = null,
+  displayName = null,
+  role = "admin",
+  passwordHash,
+}) {
   const info = getDb()
     .prepare(
       `INSERT INTO administrators
          (username, password_hash, display_name, role, email)
        VALUES (?, ?, ?, ?, ?)`
     )
-    .run(email, passwordHash, displayName || null, role, email);
+    .run(username || email, passwordHash, displayName || null, role, email);
   return Number(info.lastInsertRowid);
 }
 

@@ -7,6 +7,11 @@
 import crypto from "node:crypto";
 import { AppError } from "../utils/errors.js";
 import { isValidEmail, normalizeEmail } from "../utils/validation.js";
+import {
+  USERNAME_TAKEN_MESSAGE,
+  validateUsername,
+  usernameKey,
+} from "../utils/credentials.js";
 import * as adminRepo from "../repositories/admins.js";
 import * as feedbackRepo from "../repositories/feedback.js";
 
@@ -14,6 +19,7 @@ function publicAdmin(row) {
   return {
     id: row.id,
     email: row.email,
+    username: row.username,
     displayName: row.display_name,
     role: row.role,
     disabled: row.disabled === 1,
@@ -38,7 +44,19 @@ function requireRole(role) {
   return role;
 }
 
-export function addAdmin({ email, displayName = null, role = "admin" }) {
+/**
+ * Adds an administrator.
+ *
+ * Only an owner can reach this (route guard). The address becomes the login
+ * identity; the username is a human-readable handle, optional and — when
+ * supplied — restricted to letters, digits and underscores.
+ *
+ * Uniqueness is case-insensitive and is guaranteed by the database, not by the
+ * query below: the pre-check exists to produce a friendly message, while
+ * idx_admin_username_nocase is what makes two simultaneous inserts impossible.
+ * The stored value keeps the casing the owner typed.
+ */
+export function addAdmin({ email, username = null, displayName = null, role = "admin" }) {
   if (!isValidEmail(email)) {
     throw new AppError("validation_failed", {
       status: 400,
@@ -48,6 +66,21 @@ export function addAdmin({ email, displayName = null, role = "admin" }) {
   }
   const normalized = normalizeEmail(email);
   requireRole(role);
+
+  const rawUsername = typeof username === "string" ? username : "";
+  const chosenUsername = rawUsername === "" ? null : rawUsername;
+
+  if (chosenUsername !== null) {
+    const usernameError = validateUsername(chosenUsername);
+    if (usernameError) {
+      throw new AppError("validation_failed", {
+        status: 400,
+        message: usernameError,
+        fields: { username: usernameError },
+      });
+    }
+  }
+
   if (adminRepo.findAdminByEmail(normalized)) {
     throw new AppError("admin_exists", {
       status: 409,
@@ -55,12 +88,48 @@ export function addAdmin({ email, displayName = null, role = "admin" }) {
     });
   }
 
-  const id = adminRepo.insertAdminByEmail({
-    email: normalized,
-    displayName: typeof displayName === "string" ? displayName.trim().slice(0, 80) || null : null,
-    role,
-    passwordHash: `random$${crypto.randomBytes(32).toString("hex")}`,
-  });
+  // Email-derived names contain "@" and "." and therefore cannot collide with a
+  // user-chosen username, but the check is applied to the effective value so
+  // the invariant holds regardless of how the name was produced.
+  const effectiveUsername = chosenUsername ?? normalized;
+  const existing = adminRepo.findAdminByUsername(effectiveUsername);
+  if (existing && usernameKey(existing.username) === usernameKey(effectiveUsername)) {
+    throw new AppError("username_taken", {
+      status: 409,
+      message: USERNAME_TAKEN_MESSAGE,
+      fields: { username: USERNAME_TAKEN_MESSAGE },
+    });
+  }
+
+  let id;
+  try {
+    id = adminRepo.insertAdminByEmail({
+      email: normalized,
+      username: effectiveUsername,
+      displayName: typeof displayName === "string" ? displayName.trim().slice(0, 80) || null : null,
+      role,
+      passwordHash: `random$${crypto.randomBytes(32).toString("hex")}`,
+    });
+  } catch (error) {
+    // Lost a race against a concurrent insert: the unique index rejected it.
+    // The other unique column (email) is reported as admin_exists instead.
+    if (typeof error?.code === "string" && error.code.startsWith("SQLITE_CONSTRAINT")) {
+      if (/username/i.test(error.message || "")) {
+        throw new AppError("username_taken", {
+          status: 409,
+          message: USERNAME_TAKEN_MESSAGE,
+          fields: { username: USERNAME_TAKEN_MESSAGE },
+        });
+      }
+      if (/email/i.test(error.message || "")) {
+        throw new AppError("admin_exists", {
+          status: 409,
+          message: "This address is already an administrator.",
+        });
+      }
+    }
+    throw error;
+  }
   return publicAdmin(adminRepo.findAdminById(id));
 }
 

@@ -23,6 +23,12 @@ API_BASE="${API_BASE:?set API_BASE to the published HTTPS URL}"
 TEST_EMAIL="${TEST_EMAIL:-}"
 CURL="curl -sS --max-time 90 -H Content-Type:application/json"
 
+# Lowest schema version this deployment must have applied. 5 = migration 005.
+# This is a floor, not an equality: a later migration must not force an edit
+# here, while a stale build is still caught (health already reports 503 and
+# "schema":"outdated" whenever the database does not match the code it runs).
+MIN_SCHEMA_VERSION="${MIN_SCHEMA_VERSION:-5}"
+
 pass() { echo "  PASS  $*"; }
 fail() { echo "  FAIL  $*" >&2; exit 1; }
 step() { echo; echo "=== $* ==="; }
@@ -37,6 +43,17 @@ json_field() {
 try:
     v=json.load(sys.stdin).get(sys.argv[1],"")
     print(v if isinstance(v,str) else "")
+except Exception:
+    pass' "$2" 2>/dev/null <<<"$1" || true
+}
+
+# 只取 JSON 中指定的整数字段（schemaVersion 是数字，不是字符串）。
+# 解析失败或类型不符返回空串，绝不回显原始响应体。
+json_number() {
+  python3 -c 'import json,sys
+try:
+    v=json.load(sys.stdin).get(sys.argv[1])
+    print(int(v) if isinstance(v,int) and not isinstance(v,bool) else "")
 except Exception:
     pass' "$2" 2>/dev/null <<<"$1" || true
 }
@@ -56,8 +73,12 @@ HEALTH="$($CURL "$API_BASE/health")"
 echo "$HEALTH"
 echo "$HEALTH" | grep -q '"db":"up"'    || fail "health: db not up"
 echo "$HEALTH" | grep -q '"schema":"ok"' || fail "health: schema not ok"
-echo "$HEALTH" | grep -q '"schemaVersion":4' || fail "health: schemaVersion != 4"
-pass "GET /health -> 200, db=up, schema=ok, v4"
+SCHEMA_VERSION="$(json_number "$HEALTH" schemaVersion)"
+[[ "$SCHEMA_VERSION" =~ ^[0-9]+$ ]] || fail "health: schemaVersion missing or not a number"
+# 数字比较而非字符串匹配：4 必须失败（旧构建），5/6 必须通过。
+[ "$SCHEMA_VERSION" -ge "$MIN_SCHEMA_VERSION" ] \
+  || fail "health: schemaVersion=$SCHEMA_VERSION < $MIN_SCHEMA_VERSION (stale build?)"
+pass "GET /health -> 200, db=up, schema=ok, v$SCHEMA_VERSION (>= v$MIN_SCHEMA_VERSION)"
 
 # ---------------------------------------------------------------------------
 step "2. 数据库读取（无副作用）"

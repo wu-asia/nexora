@@ -20,6 +20,40 @@ const MIGRATIONS = [
   { version: 2, file: "002_feedback.sql", name: "feedback & support centre" },
   { version: 3, file: "003_email_verification.sql", name: "email verification" },
   { version: 4, file: "004_admin_console.sql", name: "admin console foundation" },
+  {
+    version: 5,
+    file: "005_username_unique.sql",
+    name: "case-insensitive username uniqueness",
+    /**
+     * Read-only guard. A database that already holds two usernames differing
+     * only by case would make the unique index fail with a raw SQLite error at
+     * boot. Reporting the conflicting accounts is far more useful than that,
+     * and nothing is renamed, merged or deleted here — the operator decides.
+     */
+    precheck(database) {
+      const conflicts = database
+        .prepare(
+          `SELECT lower(username) AS folded,
+                  group_concat(id) AS ids,
+                  group_concat(username, ' | ') AS names
+             FROM administrators
+            GROUP BY lower(username)
+           HAVING count(*) > 1`
+        )
+        .all();
+
+      if (conflicts.length > 0) {
+        const detail = conflicts
+          .map((row) => `usernames [${row.names}] (ids ${row.ids})`)
+          .join("; ");
+        throw new Error(
+          `Migration 005 cannot run: ${conflicts.length} username group(s) differ only by case: ` +
+            `${detail}. Resolve these accounts manually (rename or merge) and restart. ` +
+            `No data was modified.`
+        );
+      }
+    },
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -38,6 +72,12 @@ function applyMigrations(database) {
 
   for (const migration of MIGRATIONS) {
     if (migration.version <= current) continue;
+
+    // Refuse before touching anything when the data cannot satisfy the new
+    // constraint; the error text names the offending rows.
+    if (typeof migration.precheck === "function") {
+      migration.precheck(database);
+    }
 
     const filePath = path.join(MIGRATIONS_DIR, migration.file);
     if (!fs.existsSync(filePath)) {

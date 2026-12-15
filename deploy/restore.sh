@@ -15,6 +15,18 @@ APP_DIR="${APP_DIR:-/data/nexora/app/backend}"
 RESTORE_DIR="${RESTORE_DIR:-/data/nexora/restore}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 
+# Schema range this build can bring up. The app migrates an older database
+# forward at boot and refuses to start on a newer one, so a restorable snapshot
+# is:
+#   >= MIN_RESTORABLE_USER_VERSION  (4 = last pre-005 schema; 005 is applied on
+#                                    boot, and db:check in step 4 already proves
+#                                    the migrated copy is sound)
+#   <= SUPPORTED_USER_VERSION       (5 = schema this code ships; anything above
+#                                    belongs to a later build and is rejected)
+# Overridable by the operator, e.g. during a coordinated rollback.
+MIN_RESTORABLE_USER_VERSION="${MIN_RESTORABLE_USER_VERSION:-4}"
+SUPPORTED_USER_VERSION="${SUPPORTED_USER_VERSION:-5}"
+
 fail() { echo "[nexora-restore] ERROR: $*" >&2; exit 1; }
 
 [ -n "$BACKUP_FILE" ] || fail "usage: restore.sh <backup-file.db>"
@@ -35,17 +47,31 @@ for suffix in "" "-wal" "-shm"; do
 done
 echo "[nexora-restore] current state preserved at $SAFE_DIR"
 
-# 3. 校验选定备份（integrity + schema 版本）
-python3 - "$BACKUP_FILE" <<'PY' || fail "backup validation failed"
+# 3. 校验选定备份（integrity + schema 版本区间）
+python3 - "$BACKUP_FILE" "$MIN_RESTORABLE_USER_VERSION" "$SUPPORTED_USER_VERSION" <<'PY' || fail "backup validation failed"
 import sqlite3, sys
-p = sys.argv[1]
-con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
-version = con.execute("PRAGMA user_version").fetchone()[0]
-con.close()
+p, min_version, max_version = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+try:
+    con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
+    version = con.execute("PRAGMA user_version").fetchone()[0]
+    con.close()
+except sqlite3.Error as exc:
+    raise SystemExit(f"[nexora-restore] cannot read backup ({exc}); refusing to restore")
 print(f"[nexora-restore] backup integrity={integrity} user_version={version}")
-assert integrity == "ok", integrity
-assert version == 4, f"expected user_version=4, got {version}"
+if integrity != "ok":
+    raise SystemExit(f"[nexora-restore] integrity_check failed: {integrity}")
+if version < min_version:
+    raise SystemExit(
+        f"[nexora-restore] user_version={version} is older than the oldest "
+        f"restorable schema ({min_version}); refusing to restore"
+    )
+if version > max_version:
+    raise SystemExit(
+        f"[nexora-restore] user_version={version} is newer than this build "
+        f"supports ({max_version}); refusing to restore"
+    )
+print(f"[nexora-restore] schema version accepted ({min_version} <= {version} <= {max_version})")
 PY
 
 # 4. 恢复到临时路径，用 DB_PATH 指向它跑结构自检
