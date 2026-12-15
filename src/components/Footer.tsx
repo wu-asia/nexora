@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Mail, Github, Linkedin, Twitter, Instagram } from "lucide-react";
+import { Mail, Github, Linkedin, Twitter, Instagram, Lock } from "lucide-react";
 import { SITE_CONFIG, SERVICES } from "../config/site";
 
 export default function Footer() {
@@ -136,11 +136,38 @@ export default function Footer() {
           </div>
         </div>
 
-        <div className="mt-12 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-8 text-xs text-slate-500 md:flex-row">
-          <p>
-            &copy; {year} {SITE_CONFIG.name}. All rights reserved.
-          </p>
-          <p>{SITE_CONFIG.tagline}</p>
+        <div className="mt-12 border-t border-white/10 pt-8">
+          <div className="flex flex-col items-center gap-5 text-xs text-slate-500 md:flex-row md:justify-between">
+            <p>
+              &copy; {year} {SITE_CONFIG.name}. All rights reserved.
+            </p>
+
+            <nav
+              aria-label="Support and staff links"
+              className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2"
+            >
+              <Link
+                to="/support"
+                className="transition-colors hover:text-brand-400"
+              >
+                Feedback &amp; Support
+              </Link>
+              <Link to="/ticket" className="transition-colors hover:text-brand-400">
+                Track a ticket
+              </Link>
+              <span aria-hidden="true" className="hidden h-3 w-px bg-white/15 sm:block" />
+              <Link
+                to="/admin"
+                className="inline-flex items-center gap-1.5 transition-colors hover:text-brand-400"
+                title="Staff sign-in"
+              >
+                <Lock className="h-3 w-3" />
+                Staff Sign-in
+              </Link>
+            </nav>
+
+            <p className="hidden md:block">{SITE_CONFIG.tagline}</p>
+          </div>
         </div>
       </div>
     </footer>

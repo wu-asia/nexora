@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { Menu, X, ArrowUpRight } from "lucide-react";
+import { Menu, X, ArrowUpRight, Search } from "lucide-react";
 import { SITE_CONFIG } from "../config/site";
 import { useScrolled } from "../hooks/useScrollReveal";
 
@@ -107,6 +107,14 @@ export default function Navbar() {
                 {link.label}
               </NavLink>
             ))}
+            <Link
+              to="/ticket"
+              onClick={() => setMobileOpen(false)}
+              className="mt-1 flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-3 text-sm font-medium text-slate-600 transition-colors hover:border-brand-300 hover:text-brand-600"
+            >
+              <Search className="h-4 w-4" />
+              My Tickets
+            </Link>
             <Link
               to="/contact"
               onClick={() => setMobileOpen(false)}

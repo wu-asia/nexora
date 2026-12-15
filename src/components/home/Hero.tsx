@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ArrowRight, Mail, Sparkles } from "lucide-react";
+import { ArrowRight, LifeBuoy, Mail, Search, Sparkles } from "lucide-react";
 
 export default function Hero() {
   return (
@@ -45,6 +45,31 @@ export default function Hero() {
             Contact Us
           </Link>
         </div>
+
+        {/* Support shortcuts — always visible without scrolling on mobile */}
+        <p
+          className="reveal mt-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-slate-400"
+          data-reveal-delay="400"
+        >
+          <span>Need help?</span>
+          <Link
+            to="/support"
+            className="inline-flex items-center gap-1 font-semibold text-brand-300 underline-offset-4 transition-colors hover:text-brand-200 hover:underline"
+          >
+            <LifeBuoy className="h-3.5 w-3.5" />
+            Submit feedback
+          </Link>
+          <span aria-hidden="true" className="text-white/25">
+            ·
+          </span>
+          <Link
+            to="/ticket"
+            className="inline-flex items-center gap-1 font-semibold text-brand-300 underline-offset-4 transition-colors hover:text-brand-200 hover:underline"
+          >
+            <Search className="h-3.5 w-3.5" />
+            Track a ticket
+          </Link>
+        </p>
 
         {/* Scroll indicator */}
         <div className="absolute bottom-8 left-1/2 -translate-x-1/2">
