@@ -46,7 +46,8 @@ nexora/
 │   │   │   ├── ServicesOverview.tsx
 │   │   │   ├── TechAdvantages.tsx
 │   │   │   ├── Process.tsx
-│   │   │   └── ContactCTA.tsx
+│   │   │   ├── ContactCTA.tsx
+│   │   │   └── SupportCTA.tsx
 │   │   ├── Navbar.tsx       # Sticky responsive navigation
 │   │   ├── Footer.tsx       # Site footer
 │   │   ├── SEO.tsx          # Per-page meta tag updater
@@ -59,6 +60,7 @@ nexora/
 │   │       └── TicketThread.tsx
 │   ├── api/
 │   │   ├── auth.ts          # Email verification API client + error mapping
+│   │   ├── admin.ts         # Admin auth, console and password API client
 │   │   └── feedback.ts      # Ticket create/lookup/reply API client
 │   ├── config/
 │   │   └── site.ts          # ← EDIT: brand info, email, domain, services
@@ -184,6 +186,7 @@ restriction. Administrators can reopen explicitly from the console.
 | `GET/PATCH` | `/api/admin/messages` | Bearer (optional) | Legacy contact-message admin API |
 | `POST` | `/api/admin/auth/send-code` | whitelisted email | Email a one-time admin login code |
 | `POST` | `/api/admin/auth/verify-code` | code | Create an HttpOnly session, return CSRF token |
+| `POST` | `/api/admin/auth/password` | whitelisted email + password | Sign in with an account password, create an HttpOnly session and return CSRF token |
 | `GET` | `/api/admin/auth/me` | session | Restore console state |
 | `POST` | `/api/admin/auth/logout` | session + CSRF | Revoke the session |
 | `GET` | `/api/admin/console/*` | session | Dashboard, tickets, users, mail, admins, audit |
@@ -195,7 +198,7 @@ All console writes require a CSRF header; role checks are enforced server-side.
 
 | Path | Purpose |
 |---|---|
-| `/admin/login` | Email + one-time code login |
+| `/admin/login` | Email + one-time code, or email + password |
 | `/admin` | Dashboard: ticket counts, mail stats, recent activity |
 | `/admin/tickets` | Ticket search/filter, detail, public replies, internal notes, status |
 | `/admin/users` | Contact email, ticket counts and history |
@@ -208,6 +211,32 @@ address receives a per-address sending exception (no daily cap or cooldown),
 while the IP limiter and global switch still apply. Add further administrators
 from `/admin/admins`. The visitor `emailProofToken` cannot open an admin session.
 
+### Password sign-in (optional, per account)
+
+The emailed code is the default path and keeps working unchanged. An operator
+can additionally give one allow-listed address a password:
+
+```bash
+cd backend
+npm run admin:password -- nexoranta@gmail.com --username nexoranta
+```
+
+The command prompts with echo disabled, or reads `NEXORA_ADMIN_PASSWORD` when
+stdin is not a terminal. `NEXORA_ADMIN_PASSWORD` is consumed only by this
+one-off CLI initialization script; it is not a server runtime variable and is
+deliberately not listed in `backend/.env.example`. It upserts the administrator
+row if the address is not on the allow-list yet, stores only a scrypt hash
+(`scrypt$N$r$p$salt$key`), and never prints, logs or prints back the password.
+Accounts without a password keep the `random$...` placeholder that no password
+can satisfy.
+
+Rules: the password is hashed exactly as typed (no trim, no case folding),
+must be 10–200 printable ASCII characters, and is compared in constant time.
+Every failed attempt — unknown address, disabled account, no password set,
+wrong password — returns the same `401 invalid_credentials`, and the password
+route shares the code route's IP and per-account rate limits. Audit rows record
+the method only, never the password.
+
 ## Testing
 
 ```bash
@@ -218,11 +247,12 @@ npm run build                      # production frontend build
 npx tsc --noEmit -p tsconfig.app.json
 ```
 
-Latest run on this branch: **267 backend tests, 267 pass** and **33 frontend
-tests, 33 pass**. Verification-code and admin login tests stub the Resend
-endpoint, so no real email is sent by either suite. Frontend tests exercise the
-API clients, tab-scoped credential storage, both support pages, the admin login
-and ticket console, duplicate-submit guards, closed-ticket restrictions, mobile
+Latest run on this branch: **403 backend tests, 403 pass** and **60 frontend
+tests, 60 pass**. Verification-code and admin login tests stub the Resend
+endpoint, so no real email is sent by either suite; password sign-in sends no
+email at all. Frontend tests exercise the API clients, tab-scoped credential
+storage, both support pages, the admin login (code and password methods) and
+ticket console, duplicate-submit guards, closed-ticket restrictions, mobile
 viewport rendering and refresh recovery.
 
 ## Database
@@ -236,6 +266,7 @@ tracked by SQLite `PRAGMA user_version`:
 | 2 | `002_feedback.sql` | Administrators, sessions, audit log, tickets, replies, events |
 | 3 | `003_email_verification.sql` | Verification codes (hash only), send ledger |
 | 4 | `004_admin_console.sql` | Admin email identities, CSRF/revocation columns, login codes, email policy |
+| 5 | `005_username_unique.sql` | Case-insensitive unique index on administrator usernames (`COLLATE NOCASE`) |
 
 Run `npm --prefix backend run db:init` to create/upgrade the database and
 `npm --prefix backend run db:check` to verify structure. Database files are
