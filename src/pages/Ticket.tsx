@@ -78,7 +78,7 @@ export default function Ticket() {
         // A bad credential pair must not be restored again on the next reload.
         clearTicketCredentials();
         setCredentials(null);
-        setLookupError(result.ok ? "未找到工单信息。" : result.message);
+        setLookupError(result.ok ? "No ticket matched those details." : result.message);
         setLookupStatus("error");
         return;
       }
@@ -128,12 +128,12 @@ export default function Ticket() {
     const accessToken = accessTokenInput.trim();
 
     if (!apiConfigured) {
-      setLookupError("客服工单服务尚未配置，请稍后再试。");
+      setLookupError("The support service is not configured yet. Please try again later.");
       setLookupStatus("error");
       return;
     }
     if (!reference || !accessToken) {
-      setLookupError("请同时填写工单编号和访问凭证。");
+      setLookupError("Enter both the ticket reference and the access code.");
       setLookupStatus("error");
       return;
     }
@@ -147,7 +147,7 @@ export default function Ticket() {
 
     const body = replyBody.trim();
     if (!body || body.length > 5000) {
-      setReplyError("回复内容需在 1–5000 个字符之间。");
+      setReplyError("Your reply must be between 1 and 5000 characters.");
       setReplyStatus("error");
       return;
     }
@@ -231,11 +231,12 @@ export default function Ticket() {
                 Ticket Lookup
               </span>
               <h1 className="mt-3 text-4xl font-extrabold tracking-tight md:text-5xl">
-                查询你的工单
+                Track your ticket
               </h1>
               <p className="mt-6 text-lg leading-relaxed text-slate-300">
-                使用工单编号和创建时获得的访问凭证查看进度与客服回复。
-                两项信息都不会出现在网址中。
+                Use the ticket reference and the access code from your submission to
+                check progress and read staff replies. Neither value ever appears in
+                the address bar.
               </p>
             </div>
           </div>
@@ -256,10 +257,10 @@ export default function Ticket() {
                       </span>
                       <div>
                         <h2 className="text-xl font-bold text-slate-900">
-                          输入访问信息
+                          Enter your access details
                         </h2>
                         <p className="mt-1 text-xs text-slate-500">
-                          编号形如 NX-8K3M4Q7T，访问凭证为创建时显示的长字符串。
+                          The reference looks like NX-8K3M4Q7T; the access code is the long string shown when the ticket was created.
                         </p>
                       </div>
                     </div>
@@ -277,7 +278,7 @@ export default function Ticket() {
                     <div className="mt-6 space-y-5">
                       <div>
                         <label htmlFor="ticket-reference" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          工单编号
+                          Ticket reference
                         </label>
                         <input
                           id="ticket-reference"
@@ -291,7 +292,7 @@ export default function Ticket() {
 
                       <div>
                         <label htmlFor="ticket-token" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          访问凭证
+                          Access code
                         </label>
                         <div className="relative">
                           <input
@@ -300,7 +301,7 @@ export default function Ticket() {
                             value={accessTokenInput}
                             onChange={(e) => setAccessTokenInput(e.target.value)}
                             className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 pr-12 font-mono text-xs transition-colors focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-                            placeholder="创建工单时显示的访问凭证"
+                            placeholder="The access code shown when the ticket was created"
                             autoComplete="off"
                             spellCheck={false}
                           />
@@ -308,7 +309,7 @@ export default function Ticket() {
                             type="button"
                             onClick={() => setShowToken((v) => !v)}
                             className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
-                            aria-label={showToken ? "隐藏访问凭证" : "显示访问凭证"}
+                            aria-label={showToken ? "Hide access code" : "Show access code"}
                           >
                             {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                           </button>
@@ -323,12 +324,12 @@ export default function Ticket() {
                         {lookupStatus === "loading" ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            查询中...
+                            Looking up...
                           </>
                         ) : (
                           <>
                             <Search className="h-4 w-4" />
-                            查询工单
+                            Track ticket
                           </>
                         )}
                       </button>
@@ -336,14 +337,14 @@ export default function Ticket() {
 
                     <p className="mt-4 flex items-start gap-2 text-[11px] leading-relaxed text-slate-400">
                       <LockKeyhole className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-                      访问凭证仅保存在当前浏览器标签页的会话存储中，刷新页面后会自动恢复；不会写入网址。
+                      The access code is kept only in this tab's session storage, restored after a refresh, and never written into the URL.
                     </p>
                   </form>
 
                   <p className="mt-6 text-center text-sm text-slate-500">
-                    还没有工单？
+                    No ticket yet?
                     <Link to="/support" className="ml-1 font-semibold text-brand-600 hover:underline">
-                      提交一个新工单
+                      Submit a new ticket
                     </Link>
                   </p>
                 </div>
@@ -367,26 +368,26 @@ export default function Ticket() {
                       </h2>
                       <dl className="mt-5 space-y-3 text-xs">
                         <div className="flex items-center justify-between gap-3">
-                          <dt className="text-slate-500">分类</dt>
+                          <dt className="text-slate-500">Category</dt>
                           <dd className="font-medium text-slate-700">
                             {FEEDBACK_TYPE_LABELS[ticket.type]}
                           </dd>
                         </div>
                         <div className="flex items-center justify-between gap-3">
-                          <dt className="text-slate-500">创建时间</dt>
+                          <dt className="text-slate-500">Created</dt>
                           <dd className="text-right text-slate-700">
                             {formatTicketTime(ticket.createdAt)}
                           </dd>
                         </div>
                         <div className="flex items-center justify-between gap-3">
-                          <dt className="text-slate-500">最近更新</dt>
+                          <dt className="text-slate-500">Last updated</dt>
                           <dd className="text-right text-slate-700">
                             {formatTicketTime(ticket.updatedAt)}
                           </dd>
                         </div>
                         {ticket.closedAt && (
                           <div className="flex items-center justify-between gap-3">
-                            <dt className="text-slate-500">关闭时间</dt>
+                            <dt className="text-slate-500">Closed at</dt>
                             <dd className="text-right text-slate-700">
                               {formatTicketTime(ticket.closedAt)}
                             </dd>
@@ -399,7 +400,7 @@ export default function Ticket() {
                         className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 transition-colors hover:text-brand-600"
                       >
                         <EyeOff className="h-3.5 w-3.5" />
-                        清除本标签页保存的凭证
+                        Forget the credentials saved in this tab
                       </button>
                     </div>
 
@@ -407,7 +408,7 @@ export default function Ticket() {
                       <div className="rounded-xl border border-slate-200 bg-white p-5">
                         <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800">
                           <Clock3 className="h-4 w-4 text-slate-400" />
-                          状态记录
+                          Status history
                         </h3>
                         <ol className="mt-4 space-y-3 border-l border-slate-200 pl-4">
                           {ticket.history.map((event, index) => (
@@ -417,7 +418,7 @@ export default function Ticket() {
                                 {formatTicketTime(event.at)}
                               </span>
                               <span className="ml-1">
-                                {event.from ? `${event.from} → ` : "创建为 "}
+                                {event.from ? `${event.from} → ` : "Created as "}
                                 {event.to}
                               </span>
                             </li>
@@ -429,16 +430,16 @@ export default function Ticket() {
 
                   <div className="space-y-6 lg:col-span-2">
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                      <h3 className="text-base font-bold text-slate-900">问题内容</h3>
+                      <h3 className="text-base font-bold text-slate-900">Reported issue</h3>
                       <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">
                         {ticket.description}
                       </p>
                     </div>
 
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                      <h3 className="text-base font-bold text-slate-900">沟通记录</h3>
+                      <h3 className="text-base font-bold text-slate-900">Conversation</h3>
                       <p className="mt-1 text-xs text-slate-500">
-                        客服内部备注不会显示在这里。
+                        Internal staff notes are never shown here.
                       </p>
                       <div className="mt-5">
                         <TicketThread entries={ticket.thread} />
@@ -446,13 +447,13 @@ export default function Ticket() {
                     </div>
 
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                      <h3 className="text-base font-bold text-slate-900">继续回复</h3>
+                      <h3 className="text-base font-bold text-slate-900">Add a reply</h3>
 
                       {!canVisitorReply(ticket.status) ? (
                         <div className="mt-4 flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-600">
                           <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-slate-400" />
                           <span>
-                            该工单已关闭，无法继续回复。如需进一步协助，请提交一张新工单。
+                            This ticket is closed and can no longer be replied to. If you need more help, submit a new ticket.
                           </span>
                         </div>
                       ) : (
@@ -463,7 +464,7 @@ export default function Ticket() {
                               className="mb-4 flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 p-3 text-xs text-green-700"
                             >
                               <CheckCircle2 className="h-4 w-4" />
-                              回复已发送，我们会尽快跟进。
+                              Reply sent. We will follow up shortly.
                             </p>
                           )}
                           {replyStatus === "error" && replyError && (
@@ -483,7 +484,7 @@ export default function Ticket() {
                             }}
                             rows={4}
                             maxLength={5000}
-                            placeholder="补充信息或回复客服..."
+                            placeholder="Add detail or reply to the support team..."
                             className="w-full resize-y rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm transition-colors focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
                           />
                           <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -498,12 +499,12 @@ export default function Ticket() {
                               {replyStatus === "submitting" ? (
                                 <>
                                   <Loader2 className="h-4 w-4 animate-spin" />
-                                  发送中...
+                                  Sending...
                                 </>
                               ) : (
                                 <>
                                   <Send className="h-4 w-4" />
-                                  发送回复
+                                  Send reply
                                 </>
                               )}
                             </button>

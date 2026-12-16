@@ -58,7 +58,7 @@ export default function AdminTickets() {
       return;
     }
     setBody("");
-    setNotice(visibility === "internal" ? "内部备注已保存。" : "客服回复已发送。");
+    setNotice(visibility === "internal" ? "Internal note saved." : "Reply sent to the visitor.");
     open(selected);
     load();
   }
@@ -70,7 +70,7 @@ export default function AdminTickets() {
     inFlight.current = false;
     if (!result.ok) setError(result.message);
     else {
-      setNotice("工单状态已更新。");
+      setNotice("Ticket status updated.");
       open(selected);
       load();
     }
@@ -83,7 +83,7 @@ export default function AdminTickets() {
     inFlight.current = false;
     if (!result.ok) setError(result.message);
     else {
-      setNotice("工单已重新打开。");
+      setNotice("Ticket reopened.");
       open(selected);
       load();
     }
@@ -91,43 +91,43 @@ export default function AdminTickets() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">工单管理</h1>
+      <h1 className="text-2xl font-semibold">Tickets</h1>
       {error && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-sm text-rose-200">{error}</p>}
       {notice && <p className="rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-200">{notice}</p>}
 
       <div className="flex flex-wrap gap-2 rounded-xl border border-slate-800 bg-slate-900 p-4">
         <input
-          aria-label="搜索工单"
-          placeholder="编号 / 标题 / 邮箱"
+          aria-label="Search tickets"
+          placeholder="Reference / subject / email"
           value={filters.search}
           onChange={(event) => setFilters({ ...filters, search: event.target.value })}
           className="min-w-48 flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
         />
         <select
-          aria-label="状态筛选"
+          aria-label="Filter by status"
           value={filters.status}
           onChange={(event) => setFilters({ ...filters, status: event.target.value })}
           className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
         >
-          <option value="">全部状态</option>
+          <option value="">All statuses</option>
           {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
         </select>
         <select
-          aria-label="分类筛选"
+          aria-label="Filter by category"
           value={filters.type}
           onChange={(event) => setFilters({ ...filters, type: event.target.value })}
           className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
         >
-          <option value="">全部分类</option>
+          <option value="">All categories</option>
           {TYPES.map((item) => <option key={item} value={item}>{item}</option>)}
         </select>
-        <button type="button" onClick={load} className="rounded-lg bg-brand-500 px-4 py-2 text-sm">筛选</button>
+        <button type="button" onClick={load} className="rounded-lg bg-brand-500 px-4 py-2 text-sm">Filter</button>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
           {tickets.length === 0 ? (
-            <p className="p-5 text-sm text-slate-400">没有符合条件的工单。</p>
+            <p className="p-5 text-sm text-slate-400">No tickets match these filters.</p>
           ) : (
             <ul className="divide-y divide-slate-800">
               {tickets.map((ticket) => (
@@ -142,7 +142,7 @@ export default function AdminTickets() {
                       <span className="shrink-0 text-xs text-brand-300">{ticket.status}</span>
                     </div>
                     <p className="mt-1 text-xs text-slate-400">
-                      {ticket.reference} · {ticket.contact_email || "匿名"} · {ticket.updated_at}
+                      {ticket.reference} · {ticket.contact_email || "Anonymous"} · {ticket.updated_at}
                     </p>
                   </button>
                 </li>
@@ -153,17 +153,17 @@ export default function AdminTickets() {
 
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
           {!detail ? (
-            <p className="text-sm text-slate-400">选择左侧工单查看详情。</p>
+            <p className="text-sm text-slate-400">Select a ticket on the left to see its details.</p>
           ) : (
             <div className="space-y-5">
               <div>
                 <h2 className="text-lg font-semibold">{detail.title}</h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  {detail.reference} · {detail.type} · {detail.status} · 创建于 {detail.createdAt}
+                  {detail.reference} · {detail.type} · {detail.status} · Created {detail.createdAt}
                 </p>
               </div>
               <div className="rounded-lg bg-slate-800/60 p-3 text-sm">
-                <p className="mb-1 text-xs text-slate-400">问题描述</p>
+                <p className="mb-1 text-xs text-slate-400">Reported issue</p>
                 {detail.description}
               </div>
 
@@ -178,7 +178,7 @@ export default function AdminTickets() {
                     }`}
                   >
                     <p className="mb-1 text-xs text-slate-400">
-                      {entry.authorName || entry.author} · {entry.visibility === "internal" ? "仅内部可见" : "用户可见"} · {entry.createdAt}
+                      {entry.authorName || entry.author} · {entry.visibility === "internal" ? "Internal only" : "Visible to visitor"} · {entry.createdAt}
                     </p>
                     {entry.body}
                   </div>
@@ -187,35 +187,35 @@ export default function AdminTickets() {
 
               <form onSubmit={submitReply} className="space-y-3">
                 <textarea
-                  aria-label="回复内容"
+                  aria-label="Reply body"
                   value={body}
                   onChange={(event) => setBody(event.target.value)}
                   rows={4}
-                  placeholder="输入回复或内部备注"
+                  placeholder="Write a reply or an internal note"
                   className="w-full rounded-lg border border-slate-700 bg-slate-800 p-3 text-sm"
                 />
                 <div className="flex flex-wrap items-center gap-3">
                   <select
-                    aria-label="回复可见性"
+                    aria-label="Reply visibility"
                     value={visibility}
                     onChange={(event) => setVisibility(event.target.value as "public" | "internal")}
                     className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
                   >
-                    <option value="public">客服回复（用户可见）</option>
-                    <option value="internal">内部备注（用户不可见）</option>
+                    <option value="public">Reply to visitor (visible)</option>
+                    <option value="internal">Internal note (hidden)</option>
                   </select>
                   <button
                     type="submit"
                     disabled={inFlight.current || !body.trim()}
                     className="rounded-lg bg-brand-500 px-4 py-2 text-sm disabled:opacity-60"
                   >
-                    发送
+                    Send
                   </button>
                 </div>
               </form>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-4">
-                <label className="text-sm text-slate-400" htmlFor="ticket-status">状态</label>
+                <label className="text-sm text-slate-400" htmlFor="ticket-status">Status</label>
                 <select
                   id="ticket-status"
                   value={detail.status}
@@ -226,7 +226,7 @@ export default function AdminTickets() {
                 </select>
                 {detail.status === "closed" && (
                   <button type="button" onClick={reopen} className="rounded-lg border border-slate-700 px-3 py-2 text-sm">
-                    重新打开
+                    Reopen
                   </button>
                 )}
               </div>

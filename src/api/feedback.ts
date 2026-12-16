@@ -172,35 +172,35 @@ function failure(
 function messageFor(code: FeedbackErrorCode, serverMessage?: string): string {
   switch (code) {
     case "not_configured":
-      return "客服工单服务尚未配置，请稍后再试或直接发送邮件联系我们。";
+      return "The support service is not configured yet. Please try again later, or email us directly.";
     case "network_error":
-      return "网络连接失败，请检查网络后重试。";
+      return "Network connection failed. Check your connection and try again.";
     case "invalid_submission":
-      return "表单已过期，请刷新页面后重试。";
+      return "This form has expired. Refresh the page and try again.";
     case "validation_failed":
-      return serverMessage || "请检查表单中标出的字段。";
+      return serverMessage || "Check the fields highlighted in the form.";
     case "invalid_payload":
-      return "请求格式有误，请刷新页面后重试。";
+      return "The request was malformed. Refresh the page and try again.";
     case "rate_limited":
-      return serverMessage || "操作过于频繁，请稍后再试。";
+      return serverMessage || "Too many requests. Please wait a moment and try again.";
     case "payload_too_large":
-      return "内容过长，请精简后重试。";
+      return "That content is too long. Shorten it and try again.";
     case "invalid_json":
-      return "请求格式有误，请刷新页面后重试。";
+      return "The request was malformed. Refresh the page and try again.";
     case "not_found":
-      return "请求的服务不存在，请刷新页面后重试。";
+      return "The requested support service does not exist. Refresh the page and try again.";
     case "server_error":
-      return "服务暂时不可用，请稍后再试。";
+      return "The service is temporarily unavailable. Please try again later.";
     case "invalid_credentials":
-      return "工单编号或访问凭证不正确，请检查后重试。";
+      return "The ticket reference or access code is incorrect. Check both and try again.";
     case "email_verification_required":
-      return "请先验证邮箱地址再提交工单。";
+      return "Verify your email address before submitting a ticket.";
     case "email_verification_invalid":
-      return "邮箱验证已失效，请重新验证后再提交。";
+      return "Your email verification is no longer valid. Verify your email again before submitting.";
     case "email_verification_expired":
-      return "邮箱验证已过期，请重新验证后再提交。";
+      return "Your email verification has expired. Verify your email again before submitting.";
     default:
-      return serverMessage || "操作失败，请稍后重试。";
+      return serverMessage || "Something went wrong. Please try again.";
   }
 }
 
@@ -213,6 +213,16 @@ async function readJson(res: Response): Promise<Record<string, unknown> | null> 
 }
 
 function toFailure(status: number, body: Record<string, unknown> | null): FeedbackApiFailure {
+  // Only an unstructured 404 means "no such route" (stale build, wrong base
+  // URL). The API also uses 404 for an unknown ticket, and that answer carries
+  // an error code, so it must fall through to the normal mapping below.
+  if (status === 404 && typeof body?.error !== "string") {
+    return failure(
+      "not_found",
+      "The support endpoint was not found (HTTP 404). The site may be running an older API build — refresh the page, and contact us if it keeps happening.",
+      status
+    );
+  }
   const raw = typeof body?.error === "string" ? body.error : "unknown";
   const code = raw as FeedbackErrorCode;
   const serverMessage = typeof body?.message === "string" ? body.message : undefined;

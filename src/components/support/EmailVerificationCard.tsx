@@ -42,7 +42,7 @@ export default function EmailVerificationCard({
         <div className="flex items-start gap-2.5">
           <ShieldCheck className="mt-0.5 h-4 w-4 flex-shrink-0 text-green-600" />
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-green-800">邮箱已验证</p>
+            <p className="text-xs font-semibold text-green-800">Email verified</p>
             <p className="mt-0.5 break-all text-xs text-green-700">{email}</p>
           </div>
         </div>
@@ -51,8 +51,8 @@ export default function EmailVerificationCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-medium text-slate-700">
               {verification.phase === "awaiting" || verification.phase === "verifying"
-                ? `验证码已发送至 ${email}`
-                : "请先验证邮箱地址"}
+                ? `Verification code sent to ${email}`
+                : "Verify your email address first"}
             </p>
             <button
               type="button"
@@ -63,22 +63,22 @@ export default function EmailVerificationCard({
               {verification.phase === "sending" ? (
                 <>
                   <Loader2 className="h-3 w-3 animate-spin" />
-                  发送中...
+                  Sending...
                 </>
               ) : verification.cooldown > 0 ? (
                 <>
                   <RefreshCw className="h-3 w-3" />
-                  {verification.cooldown}s 后可重发
+                  Resend in {verification.cooldown}s
                 </>
               ) : verification.phase === "idle" ? (
                 <>
                   <Mail className="h-3 w-3" />
-                  发送验证码
+                  Send code
                 </>
               ) : (
                 <>
                   <RefreshCw className="h-3 w-3" />
-                  重新发送
+                  Resend
                 </>
               )}
             </button>
@@ -97,7 +97,7 @@ export default function EmailVerificationCard({
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] text-slate-500">
-                  验证码 10 分钟内有效，仅可使用一次
+                  The code is valid for 10 minutes and can be used once.
                 </p>
                 <button
                   type="button"
@@ -105,7 +105,7 @@ export default function EmailVerificationCard({
                   disabled={verification.phase === "verifying"}
                   className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {verification.phase === "verifying" ? "验证中..." : "验证"}
+                  {verification.phase === "verifying" ? "Verifying..." : "Verify"}
                 </button>
               </div>
             </div>
@@ -121,7 +121,7 @@ export default function EmailVerificationCard({
           {showNudge && !verification.error && verification.phase === "idle" && (
             <p role="alert" className="mt-2 flex items-start gap-1 text-xs text-amber-700">
               <AlertCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
-              <span>请先完成邮箱验证再提交工单。</span>
+              <span>Verify your email address before submitting a ticket.</span>
             </p>
           )}
         </>

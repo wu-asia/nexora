@@ -116,6 +116,24 @@ describe("feedback API client", () => {
     expect(JSON.stringify(result)).not.toContain("wrong-token-value");
   });
 
+  it("explains an unstructured 404 instead of echoing a bare Not found", async () => {
+    // A stale build or a wrong base URL answers with HTML, not our JSON shape.
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => {
+        throw new SyntaxError("Unexpected token <");
+      },
+    } as unknown as Response);
+
+    const result = await lookupTicket("NX-NOTFOUND", "wrong-token-value");
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe("not_found");
+    expect(result.message).toContain("HTTP 404");
+    expect(JSON.stringify(result)).not.toContain("wrong-token-value");
+  });
+
   it("sends only reference, token and body when replying", async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(201, { ok: true, reply: { id: 1 }, status: "open", updatedAt: "now" })

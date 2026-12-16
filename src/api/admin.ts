@@ -71,6 +71,7 @@ export type AdminErrorCode =
   | "csrf_failed"
   | "validation_failed"
   | "invalid_admin"
+  | "invalid_credentials"
   | "invalid_code"
   | "code_already_used"
   | "code_expired"
@@ -81,6 +82,8 @@ export type AdminErrorCode =
   | "email_not_configured"
   | "not_found"
   | "admin_exists"
+  | "username_taken"
+  | "username_invalid"
   | "last_owner"
   | "cannot_delete_self"
   | "ticket_closed"
@@ -102,33 +105,48 @@ export interface AdminFailure {
 export type AdminResult<T> = T | AdminFailure;
 
 const MESSAGES: Partial<Record<AdminErrorCode, string>> = {
-  not_configured: "管理后台尚未配置 API 地址。",
-  network_error: "网络连接失败，请检查网络后重试。",
-  unauthorized: "登录状态已失效，请重新登录。",
-  forbidden: "当前账号没有执行此操作的权限。",
-  csrf_failed: "安全校验失败，请刷新页面后重试。",
-  invalid_admin: "该邮箱不是有效的高级管理员账号。",
-  invalid_code: "登录验证码不正确。",
-  code_already_used: "该验证码已使用，请重新获取。",
-  code_expired: "验证码已过期，请重新获取。",
-  rate_limited: "操作过于频繁，请稍后再试。",
-  email_delivery_failed: "验证码邮件发送失败，请稍后再试。",
-  email_sending_paused: "验证码邮件发送已暂时暂停。",
-  email_not_configured: "邮件服务尚未配置。",
-  not_found: "未找到对应记录。",
-  admin_exists: "该邮箱已经是管理员。",
-  last_owner: "不能移除最后一位 Owner。",
-  ticket_closed: "工单已关闭，请先重新打开。",
-  invalid_transition: "当前状态不支持该操作。",
+  not_configured: "The admin console has no API address configured.",
+  network_error: "Network connection failed. Check your connection and try again.",
+  unauthorized: "Your session has expired. Sign in again.",
+  forbidden: "This account is not allowed to perform that action.",
+  csrf_failed: "Security check failed. Refresh the page and try again.",
+  invalid_admin: "That email address is not an administrator account.",
+  invalid_credentials: "That email address and password do not match an administrator account.",
+  invalid_code: "The sign-in code is incorrect.",
+  code_already_used: "That code has already been used. Request a new one.",
+  code_expired: "That code has expired. Request a new one.",
+  rate_limited: "Too many attempts. Please wait a moment and try again.",
+  email_delivery_failed: "We could not send the sign-in code. Please try again shortly.",
+  email_sending_paused: "Sign-in emails are temporarily paused.",
+  email_not_configured: "Email delivery is not configured.",
+  not_found: "That record could not be found.",
+  admin_exists: "That email address is already an administrator.",
+  last_owner: "The last owner cannot be removed.",
+  ticket_closed: "This ticket is closed. Reopen it first.",
+  invalid_transition: "The ticket's current status does not allow that action.",
+  username_taken: "This username is already taken. Please choose another one.",
+  username_invalid: "Username can only contain English letters, numbers, and underscores.",
 };
 
 function fail(status: number, body: Record<string, unknown> | null): AdminFailure {
+  // A bare 404 (no error code in the body) means the request never reached a
+  // matching route: a stale API build, a wrong base URL, or a proxy rewriting
+  // the path. Saying so is far more useful than passing "Not found" through.
+  if (status === 404 && typeof body?.error !== "string") {
+    return {
+      ok: false,
+      code: "not_found",
+      message:
+        "The admin service did not recognise this request (HTTP 404). The site may be running an older API build — refresh the page, and contact us if it keeps happening.",
+      status,
+    };
+  }
   const raw = typeof body?.error === "string" ? body.error : "unknown";
   const code = raw as AdminErrorCode;
   const message =
     typeof body?.message === "string" && body.message
       ? body.message
-      : MESSAGES[code] || "操作失败，请稍后重试。";
+      : MESSAGES[code] || "Something went wrong. Please try again.";
   const result: AdminFailure = { ok: false, code, message, status };
   if (body?.fields && typeof body.fields === "object") {
     result.fields = body.fields as Record<string, string>;
@@ -200,6 +218,14 @@ export const adminSendCode = (email: string): Promise<AdminResult<AdminCodeResul
 export const adminVerifyCode = (email: string, code: string) =>
   post<AdminSession>("/api/admin/auth/verify-code", { email, code });
 
+/**
+ * Password sign-in. The password travels in the body of a same-origin POST and
+ * is never placed in the URL, in storage or in a log line; success is signalled
+ * the same way as the code flow (HttpOnly cookie + CSRF token in the response).
+ */
+export const adminPasswordLogin = (email: string, password: string) =>
+  post<AdminSession>("/api/admin/auth/password", { email, password });
+
 export const adminMe = () => get<AdminSession & { permissions: AdminPermissions }>("/api/admin/auth/me");
 
 export const adminLogout = () => post("/api/admin/auth/logout");
@@ -270,6 +296,8 @@ export interface MailOverview {
 export interface AdminAccount {
   id: number;
   email: string | null;
+  /** Human-readable handle; older accounts use their email address. */
+  username?: string | null;
   displayName: string | null;
   role: AdminRole;
   disabled: boolean;
@@ -304,8 +332,12 @@ export const adminUsers = (query = "") =>
 export const adminUserHistory = (email: string) =>
   get<{ ok: true; tickets: TicketSummary[] }>(`/api/admin/console/users/${encodeURIComponent(email)}/history`);
 export const adminAdmins = () => get<{ ok: true; admins: AdminAccount[] }>("/api/admin/console/admins");
-export const adminAddAdmin = (body: { email: string; displayName?: string; role: AdminRole }) =>
-  post("/api/admin/console/admins", body);
+export const adminAddAdmin = (body: {
+  email: string;
+  username?: string;
+  displayName?: string;
+  role: AdminRole;
+}) => post("/api/admin/console/admins", body);
 export const adminChangeRole = (id: number, role: AdminRole) =>
   patch(`/api/admin/console/admins/${id}/role`, { role });
 export const adminDeleteAdmin = (id: number) => del(`/api/admin/console/admins/${id}`);

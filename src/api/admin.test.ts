@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   adminSendCode,
+  adminPasswordLogin,
   adminUpdatePolicy,
   adminMe,
   clearCsrfToken,
@@ -22,6 +23,22 @@ describe("admin API client", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it("explains an unstructured 404 instead of echoing a bare Not found", async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => {
+        throw new SyntaxError("Unexpected token <");
+      },
+    } as unknown as Response);
+
+    const result = await adminSendCode("owner@gmail.com");
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe("not_found");
+    expect(result.message).toContain("HTTP 404");
   });
 
   it("keeps the CSRF token in memory and session storage only", () => {
@@ -71,5 +88,65 @@ describe("admin API client", () => {
     fetchMock.mockRejectedValue(new Error("offline"));
     const result = await adminMe();
     expect(result).toMatchObject({ ok: false, code: "network_error" });
+  });
+
+  it("posts the password in the request body and never in the URL", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          admin: { id: 1, email: "owner@gmail.com", displayName: "Owner", role: "owner" },
+          csrfToken: "csrf-pw",
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await adminPasswordLogin("owner@gmail.com", "S3cret-Pass!");
+
+    expect(result.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/admin/auth/password");
+    expect(url).not.toContain("owner@gmail.com");
+    expect(url).not.toContain("S3cret-Pass!");
+    expect(init.method).toBe("POST");
+    expect(init.credentials).toBe("include");
+    expect(JSON.parse(init.body as string)).toEqual({
+      email: "owner@gmail.com",
+      password: "S3cret-Pass!",
+    });
+  });
+
+  it("maps a failed password sign-in to the shared invalid_credentials message", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: false, error: "invalid_credentials" }), { status: 401 })
+    );
+
+    const result = await adminPasswordLogin("owner@gmail.com", "wrong-password");
+    expect(result).toMatchObject({ ok: false, code: "invalid_credentials", status: 401 });
+    if (result.ok) return;
+    expect(result.message).toBe(
+      "That email address and password do not match an administrator account."
+    );
+  });
+
+  it("keeps a structured 404 error code intact instead of showing the stale-build hint", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: "invalid_admin",
+          message: "That email address is not an administrator account.",
+        }),
+        { status: 404 }
+      )
+    );
+
+    const result = await adminSendCode("owner@gmail.com");
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe("invalid_admin");
+    expect(result.message).toBe("That email address is not an administrator account.");
+    expect(result.message).not.toContain("HTTP 404");
   });
 });

@@ -2,18 +2,18 @@ import type { FeedbackType, TicketStatus } from "../api/feedback";
 
 /** Labels mirror backend/src/config/constants.js, translated for visitors. */
 export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
-  new: "新工单",
-  open: "处理中",
-  waiting: "等待你的回复",
-  resolved: "已解决",
-  closed: "已关闭",
+  new: "New",
+  open: "Open",
+  waiting: "Waiting for your reply",
+  resolved: "Resolved",
+  closed: "Closed",
 };
 
 export const FEEDBACK_TYPE_LABELS: Record<FeedbackType, string> = {
-  bug: "问题报告",
-  feature: "功能建议",
-  question: "咨询问题",
-  other: "其他",
+  bug: "Bug report",
+  feature: "Feature request",
+  question: "Question",
+  other: "Other",
 };
 
 /**

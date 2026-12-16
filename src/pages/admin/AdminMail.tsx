@@ -8,12 +8,12 @@ import {
 } from "../../api/admin";
 
 const POLICY_FIELDS = [
-  { key: "daily_limit_per_email", label: "单邮箱每日上限" },
-  { key: "cooldown_seconds", label: "发送间隔（秒）" },
-  { key: "ip_send_limit", label: "单 IP 发送上限" },
-  { key: "ip_window_seconds", label: "IP 窗口（秒）" },
-  { key: "global_daily_limit", label: "全局每日上限（0=不限）" },
-  { key: "paused", label: "暂停发送（0/1）" },
+  { key: "daily_limit_per_email", label: "Daily limit per email" },
+  { key: "cooldown_seconds", label: "Cooldown (seconds)" },
+  { key: "ip_send_limit", label: "Sends per IP" },
+  { key: "ip_window_seconds", label: "IP window (seconds)" },
+  { key: "global_daily_limit", label: "Global daily limit (0 = none)" },
+  { key: "paused", label: "Pause sending (0/1)" },
 ];
 
 export default function AdminMail() {
@@ -49,7 +49,7 @@ export default function AdminMail() {
     const result = await adminUpdatePolicy(form);
     if (!result.ok) setError(result.message);
     else {
-      setNotice("邮件策略已更新并写入审计日志。");
+      setNotice("Email policy updated and written to the audit log.");
       load();
     }
   }
@@ -81,13 +81,13 @@ export default function AdminMail() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">邮件管理</h1>
+      <h1 className="text-2xl font-semibold">Email</h1>
       {error && <p role="alert" className="rounded-lg bg-rose-500/10 p-3 text-sm text-rose-200">{error}</p>}
       {notice && <p className="rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-200">{notice}</p>}
 
       <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-        <h2 className="mb-1 text-lg font-semibold">发送策略</h2>
-        <p className="mb-4 text-xs text-slate-400">默认策略为每个邮箱每天最多 3 次、间隔至少 5 分钟。修改仅 Owner 可用。</p>
+        <h2 className="mb-1 text-lg font-semibold">Sending policy</h2>
+        <p className="mb-4 text-xs text-slate-400">Defaults: at most 3 sends per address per day, with a 5-minute gap. Only an owner can change these.</p>
         <form onSubmit={savePolicy} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {POLICY_FIELDS.map((field) => (
             <label key={field.key} className="text-sm">
@@ -102,22 +102,22 @@ export default function AdminMail() {
             </label>
           ))}
           <div className="flex items-end">
-            <button type="submit" className="rounded-lg bg-brand-500 px-4 py-2 text-sm">保存策略</button>
+            <button type="submit" className="rounded-lg bg-brand-500 px-4 py-2 text-sm">Save policy</button>
           </div>
         </form>
       </section>
 
       <section className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h2 className="mb-4 text-lg font-semibold">发送记录</h2>
+          <h2 className="mb-4 text-lg font-semibold">Send log</h2>
           <div className="mb-3 flex gap-4 text-sm text-slate-400">
-            <span>总计 {data.stats.total ?? 0}</span>
-            <span>成功 {data.stats.sent ?? 0}</span>
-            <span>失败 {data.stats.failed ?? 0}</span>
-            <span>今日 {data.stats.today ?? 0}</span>
+            <span>Total {data.stats.total ?? 0}</span>
+            <span>Sent {data.stats.sent ?? 0}</span>
+            <span>Failed {data.stats.failed ?? 0}</span>
+            <span>Today {data.stats.today ?? 0}</span>
           </div>
           <ul className="max-h-80 space-y-2 overflow-y-auto text-sm">
-            {data.logs.items.length === 0 && <li className="text-slate-400">暂无记录。</li>}
+            {data.logs.items.length === 0 && <li className="text-slate-400">No sends recorded yet.</li>}
             {data.logs.items.map((row) => (
               <li key={String(row.id)} className="flex justify-between gap-2 border-b border-slate-800 pb-2">
                 <span>{String(row.email)}</span>
@@ -130,19 +130,19 @@ export default function AdminMail() {
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h2 className="mb-4 text-lg font-semibold">地址配额与例外</h2>
+          <h2 className="mb-4 text-lg font-semibold">Address quotas and overrides</h2>
           <ul className="mb-4 max-h-48 space-y-2 overflow-y-auto text-sm">
-            {data.addresses.items.length === 0 && <li className="text-slate-400">暂无发送记录。</li>}
+            {data.addresses.items.length === 0 && <li className="text-slate-400">No sends recorded yet.</li>}
             {data.addresses.items.map((row) => (
               <li key={String(row.email)} className="flex justify-between gap-2 border-b border-slate-800 pb-2">
                 <span>{String(row.email)}</span>
-                <span className="text-slate-400">{String(row.sends)} 次 · 冷却 {String(row.cooldownRemainingSeconds)}s</span>
+                <span className="text-slate-400">{String(row.sends)} sends · cooldown {String(row.cooldownRemainingSeconds)}s</span>
               </li>
             ))}
           </ul>
           <form onSubmit={saveOverride} className="space-y-3">
             <input
-              aria-label="例外邮箱"
+              aria-label="Override email"
               type="email"
               required
               value={overrideEmail}
@@ -152,33 +152,33 @@ export default function AdminMail() {
             />
             <div className="flex gap-2">
               <input
-                aria-label="每日上限，留空为不限"
+                aria-label="Daily limit, blank means unlimited"
                 type="number"
                 min={1}
                 value={overrideLimit}
                 onChange={(event) => setOverrideLimit(event.target.value)}
-                placeholder="每日上限（空=不限）"
+                placeholder="Daily limit (blank = unlimited)"
                 className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
               />
               <input
-                aria-label="冷却秒数，留空为默认"
+                aria-label="Cooldown seconds, blank means default"
                 type="number"
                 min={0}
                 value={overrideCooldown}
                 onChange={(event) => setOverrideCooldown(event.target.value)}
-                placeholder="冷却秒（空=默认）"
+                placeholder="Cooldown seconds (blank = default)"
                 className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
               />
             </div>
-            <button type="submit" className="rounded-lg bg-brand-500 px-4 py-2 text-sm">添加例外</button>
+            <button type="submit" className="rounded-lg bg-brand-500 px-4 py-2 text-sm">Add override</button>
           </form>
           {data.overrides.length > 0 && (
             <ul className="mt-4 space-y-2 text-sm">
               {data.overrides.map((item) => (
                 <li key={item.email} className="flex items-center justify-between gap-2 rounded-lg bg-slate-800/60 p-2">
-                  <span>{item.email} · {item.daily_limit === null ? "不限" : item.daily_limit}/天</span>
+                  <span>{item.email} · {item.daily_limit === null ? "Unlimited" : item.daily_limit}/day</span>
                   <button type="button" onClick={() => removeOverride(item.email)} className="text-xs text-rose-300">
-                    移除
+                    Remove
                   </button>
                 </li>
               ))}

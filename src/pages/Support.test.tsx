@@ -42,11 +42,11 @@ function makeVerification(overrides: Partial<VerificationState> = {}): Verificat
 }
 
 async function fillForm(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(await screen.findByLabelText(/^邮箱/), "me@example.com");
-  await user.selectOptions(await screen.findByLabelText(/问题分类/), "bug");
-  await user.type(await screen.findByLabelText(/问题标题/), "Export button broken");
+  await user.type(await screen.findByLabelText(/^Email address/), "me@example.com");
+  await user.selectOptions(await screen.findByLabelText(/^Category/), "bug");
+  await user.type(await screen.findByLabelText(/^Subject/), "Export button broken");
   await user.type(
-    await screen.findByLabelText(/详细描述/),
+    await screen.findByLabelText(/^Description/),
     "Clicking export on the reports page produces no file at all."
   );
 }
@@ -90,12 +90,12 @@ describe("Support page", () => {
 
     await fillForm(user);
     await user.click(
-      screen.getByRole("button", { name: /验证邮箱后提交/ })
+      screen.getByRole("button", { name: /Verify email to submit/ })
     );
 
     expect(createTicket).not.toHaveBeenCalled();
     expect(
-      await screen.findByText(/请先完成邮箱验证再提交工单/)
+      await screen.findByText(/Verify your email address before submitting a ticket/)
     ).toBeInTheDocument();
   });
 
@@ -123,9 +123,9 @@ describe("Support page", () => {
     );
 
     await fillForm(user);
-    await user.click(screen.getByRole("button", { name: /提交工单/ }));
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
 
-    expect(await screen.findByText("工单已创建")).toBeInTheDocument();
+    expect(await screen.findByText("Ticket created")).toBeInTheDocument();
     expect(screen.getByText("NX-ABC12345")).toBeInTheDocument();
     expect(screen.getByText("access-token-123456789")).toBeInTheDocument();
     expect(createTicket).toHaveBeenCalledTimes(1);
@@ -165,12 +165,12 @@ describe("Support page", () => {
     );
 
     await fillForm(user);
-    await user.click(screen.getByRole("button", { name: /提交工单/ }));
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
 
     expect(
       await screen.findByText("Too many requests. Please wait and try again.")
     ).toBeInTheDocument();
-    expect(screen.queryByText("工单已创建")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ticket created")).not.toBeInTheDocument();
   });
 
   it("prevents duplicate submissions while a request is in flight", async () => {
@@ -194,7 +194,7 @@ describe("Support page", () => {
     );
 
     await fillForm(user);
-    const button = screen.getByRole("button", { name: /提交工单/ });
+    const button = screen.getByRole("button", { name: /Submit ticket/ });
     await user.click(button);
     await user.click(button);
 
@@ -210,11 +210,11 @@ describe("Support page", () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByLabelText(/^邮箱/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/问题分类/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/问题标题/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/详细描述/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /验证邮箱后提交/ })).toBeInTheDocument();
-    expect(screen.getByText("创建新工单")).toBeInTheDocument();
+    expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Category/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Subject/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Description/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Verify email to submit/ })).toBeInTheDocument();
+    expect(screen.getByText("Create a ticket")).toBeInTheDocument();
   });
 });

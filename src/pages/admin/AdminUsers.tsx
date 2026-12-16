@@ -24,14 +24,14 @@ export default function AdminUsers() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">用户管理</h1>
+      <h1 className="text-2xl font-semibold">Users</h1>
       {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
-      <p className="text-sm text-slate-400">仅展示邮箱、工单数量与最近提交时间，不展示验证码或访问凭证。</p>
+      <p className="text-sm text-slate-400">Shows only email, ticket count and last submission time. Verification codes and access codes are never displayed.</p>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
           {users.length === 0 ? (
-            <p className="p-5 text-sm text-slate-400">暂无用户。</p>
+            <p className="p-5 text-sm text-slate-400">No users yet.</p>
           ) : (
             <ul className="divide-y divide-slate-800">
               {users.map((user) => (
@@ -43,7 +43,7 @@ export default function AdminUsers() {
                   >
                     <p className="text-sm font-medium">{user.email}</p>
                     <p className="mt-1 text-xs text-slate-400">
-                      {user.ticketCount} 个工单 · 最近 {user.lastSubmittedAt}
+                      {user.ticketCount} tickets · last {user.lastSubmittedAt}
                     </p>
                   </button>
                 </li>
@@ -53,11 +53,11 @@ export default function AdminUsers() {
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h2 className="mb-3 text-lg font-semibold">{email ? `${email} 的工单` : "工单历史"}</h2>
+          <h2 className="mb-3 text-lg font-semibold">{email ? `Tickets from ${email}` : "Ticket history"}</h2>
           {!history ? (
-            <p className="text-sm text-slate-400">选择左侧用户查看详情。</p>
+            <p className="text-sm text-slate-400">Select a user on the left to see their tickets.</p>
           ) : history.length === 0 ? (
-            <p className="text-sm text-slate-400">该用户没有工单。</p>
+            <p className="text-sm text-slate-400">This user has no tickets.</p>
           ) : (
             <ul className="space-y-2 text-sm">
               {history.map((ticket) => (

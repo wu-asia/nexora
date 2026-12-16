@@ -18,22 +18,22 @@ export default function AdminAudit() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">审计日志</h1>
+      <h1 className="text-2xl font-semibold">Audit log</h1>
       {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
       <div className="flex gap-2">
         <input
-          aria-label="操作类型筛选"
+          aria-label="Filter by action"
           value={action}
           onChange={(event) => setAction(event.target.value)}
-          placeholder="例如 ticket_reply"
+          placeholder="e.g. ticket_reply"
           className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
         />
-        <button type="button" onClick={load} className="rounded-lg bg-brand-500 px-4 py-2 text-sm">筛选</button>
+        <button type="button" onClick={load} className="rounded-lg bg-brand-500 px-4 py-2 text-sm">Filter</button>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
         {entries.length === 0 ? (
-          <p className="p-5 text-sm text-slate-400">暂无记录。</p>
+          <p className="p-5 text-sm text-slate-400">No entries yet.</p>
         ) : (
           <ul className="divide-y divide-slate-800">
             {entries.map((entry) => (

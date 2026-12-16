@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
+  ArrowDown,
   CheckCircle2,
   Copy,
   Info,
   LifeBuoy,
   Loader2,
+  Search,
   Send,
   ShieldCheck,
 } from "lucide-react";
@@ -42,10 +44,10 @@ interface CreatedTicket {
 }
 
 const DEFAULT_TYPES: FeedbackTypeOption[] = [
-  { value: "bug", label: "问题报告", description: "功能异常或行为不正确" },
-  { value: "feature", label: "功能建议", description: "希望新增或改进的能力" },
-  { value: "question", label: "咨询问题", description: "需要信息或帮助" },
-  { value: "other", label: "其他", description: "不属于以上分类" },
+  { value: "bug", label: "Bug report", description: "Something is broken or behaves incorrectly" },
+  { value: "feature", label: "Feature request", description: "A capability you would like added or improved" },
+  { value: "question", label: "Question", description: "You need information or help" },
+  { value: "other", label: "Other", description: "None of the above" },
 ];
 
 const DEFAULT_LIMITS: FeedbackLimits = {
@@ -135,35 +137,35 @@ export default function Support() {
     const next: FormErrors = {};
     const email = formData.email.trim();
     if (!email) {
-      next.email = "请输入邮箱地址。";
+      next.email = "Enter your email address.";
     } else if (!EMAIL_RE.test(email) || email.length > 254) {
-      next.email = "请输入有效的邮箱地址。";
+      next.email = "Enter a valid email address.";
     }
 
     const name = formData.name.trim();
     if (name && (name.length < limits.name.min || name.length > limits.name.max)) {
-      next.name = `姓名长度需在 ${limits.name.min}–${limits.name.max} 个字符之间。`;
+      next.name = `Your name must be between ${limits.name.min} and ${limits.name.max} characters.`;
     }
 
     if (!formData.type) {
-      next.type = "请选择问题分类。";
+      next.type = "Choose a category.";
     }
 
     const title = formData.title.trim();
     if (!title) {
-      next.title = "请填写问题标题。";
+      next.title = "Enter a subject.";
     } else if (title.length < limits.title.min || title.length > limits.title.max) {
-      next.title = `标题长度需在 ${limits.title.min}–${limits.title.max} 个字符之间。`;
+      next.title = `The subject must be between ${limits.title.min} and ${limits.title.max} characters.`;
     }
 
     const description = formData.description.trim();
     if (!description) {
-      next.description = "请填写问题描述。";
+      next.description = "Enter a description.";
     } else if (
       description.length < limits.description.min ||
       description.length > limits.description.max
     ) {
-      next.description = `描述长度需在 ${limits.description.min}–${limits.description.max} 个字符之间。`;
+      next.description = `The description must be between ${limits.description.min} and ${limits.description.max} characters.`;
     }
 
     setErrors(next);
@@ -176,7 +178,7 @@ export default function Support() {
 
     if (!apiConfigured) {
       setStatus("error");
-      setSubmitError("客服工单服务尚未配置，请直接发送邮件联系我们。");
+      setSubmitError("The support service is not configured. Please contact us by email instead.");
       return;
     }
 
@@ -231,13 +233,13 @@ export default function Support() {
       if (result.ok) {
         // Honeypot path: the backend deliberately answers 201 with no ticket.
         setStatus("error");
-        setSubmitError("提交未被确认，请刷新页面后重试。");
+        setSubmitError("The submission was not confirmed. Refresh the page and try again.");
         return;
       }
 
       if (result.code === "validation_failed" && result.fields) {
         setErrors(result.fields);
-        setSubmitError("请检查表单中标出的字段。");
+        setSubmitError("Check the fields highlighted in the form.");
       } else if (result.code === "invalid_submission") {
         setSubmitError(result.message);
         void refreshFormToken();
@@ -302,12 +304,25 @@ export default function Support() {
                 Support Center
               </span>
               <h1 className="mt-3 text-4xl font-extrabold tracking-tight md:text-5xl">
-                需要帮助？提交一张工单。
+                Need help? Open a ticket.
               </h1>
               <p className="mt-6 text-lg leading-relaxed text-slate-300">
-                告诉我们遇到了什么问题，我们会跟进处理。提交后你会获得工单编号和访问凭证，
-                可随时查询进度与回复。
+                Tell us what went wrong and we will follow up. You get a ticket
+                reference and an access code, so you can check progress and replies
+                at any time.
               </p>
+
+              {/* Both entry points are visible before the form on mobile */}
+              <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
+                <a href="#new-ticket" className="btn-primary w-full sm:w-auto">
+                  Submit feedback
+                  <ArrowDown className="h-4 w-4" />
+                </a>
+                <Link to="/ticket" className="btn-ghost-light w-full sm:w-auto">
+                  <Search className="h-4 w-4" />
+                  Track a ticket
+                </Link>
+              </div>
             </div>
           </div>
         </section>
@@ -321,51 +336,51 @@ export default function Support() {
                     <LifeBuoy className="h-5 w-5" />
                   </div>
                   <h2 className="mt-4 text-lg font-bold text-slate-900">
-                    提交前请了解
+                    Before you submit
                   </h2>
                   <ul className="mt-4 space-y-3 text-sm leading-relaxed text-slate-600">
-                    <li>· 请使用可接收验证码的邮箱，以便确认是你本人提交。</li>
-                    <li>· 描述请尽量包含复现步骤、错误提示和发生时间。</li>
-                    <li>· 工单编号和访问凭证请自行保存，二者缺一不可查询。</li>
+                    <li>· Use a mailbox that can receive the code, so we can confirm the request is yours.</li>
+                    <li>· Include the steps to reproduce, the exact error, and when it happened.</li>
+                    <li>· Keep the ticket reference and access code — a lookup needs both.</li>
                   </ul>
                 </div>
 
                 <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-5 text-xs leading-relaxed text-slate-500">
                   <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-slate-400" />
                   <p>
-                    已有工单？前往
+                    Already have a ticket?{" "}
                     <Link to="/ticket" className="mx-1 font-semibold text-brand-600 hover:underline">
-                      查询工单
-                    </Link>
-                    查看回复。也可直接邮件联系 {SITE_CONFIG.contactEmails[0]}。
+                      Track a ticket
+                    </Link>{" "}
+                    to read the replies. You can also email {SITE_CONFIG.contactEmails[0]} directly.
                   </p>
                 </div>
               </aside>
 
-              <div className="reveal lg:col-span-3" data-reveal-delay="100">
+              <div className="reveal scroll-mt-24 lg:col-span-3" data-reveal-delay="100" id="new-ticket">
                 {status === "success" && created ? (
                   <div className="rounded-2xl border border-green-200 bg-green-50/60 p-6 shadow-sm md:p-8">
                     <div className="flex items-start gap-3">
                       <CheckCircle2 className="mt-0.5 h-6 w-6 flex-shrink-0 text-green-600" />
                       <div className="min-w-0">
                         <h2 className="text-xl font-bold text-green-900">
-                          工单已创建
+                          Ticket created
                         </h2>
                         <p className="mt-2 text-sm leading-relaxed text-green-800">
-                          我们已收到「{created.title}」。请保存下面的编号与访问凭证。
+                          We received “{created.title}”. Save the reference and access code below.
                         </p>
                       </div>
                     </div>
 
                     <dl className="mt-6 space-y-4 rounded-xl border border-green-200 bg-white p-5">
                       <div>
-                        <dt className="text-xs font-medium text-slate-500">工单编号</dt>
+                        <dt className="text-xs font-medium text-slate-500">Ticket reference</dt>
                         <dd className="mt-1 font-mono text-lg font-bold tracking-wide text-slate-900">
                           {created.reference}
                         </dd>
                       </div>
                       <div>
-                        <dt className="text-xs font-medium text-slate-500">访问凭证</dt>
+                        <dt className="text-xs font-medium text-slate-500">Access code</dt>
                         <dd className="mt-1 flex items-start gap-2">
                           <code className="min-w-0 flex-1 break-all rounded bg-slate-100 px-2 py-1.5 font-mono text-xs text-slate-800">
                             {created.accessToken}
@@ -376,23 +391,24 @@ export default function Support() {
                             className="inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-brand-400 hover:text-brand-600"
                           >
                             <Copy className="h-3.5 w-3.5" />
-                            {copied ? "已复制" : "复制"}
+                            {copied ? "Copied" : "Copy"}
                           </button>
                         </dd>
                       </div>
                     </dl>
 
                     <p className="mt-4 text-xs leading-relaxed text-green-800">
-                      在查询页输入上面两项即可查看进度和客服回复。访问凭证仅在此显示一次；
-                      当前浏览器标签页会自动保存，关闭标签页后请粘贴保存的副本。
+                      Enter both values on the lookup page to see progress and our
+                      replies. The access code is shown only once; this tab keeps a
+                      copy, so paste your own copy somewhere safe before closing it.
                     </p>
 
                     <div className="mt-6 flex flex-col gap-3 sm:flex-row">
                       <Link to="/ticket" className="btn-primary flex-1">
-                        查询我的工单
+                        Track my ticket
                       </Link>
                       <button type="button" onClick={startAnother} className="btn-secondary flex-1">
-                        再提交一个
+                        Submit another
                       </button>
                     </div>
                   </div>
@@ -402,9 +418,9 @@ export default function Support() {
                     noValidate
                     className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm md:p-8"
                   >
-                    <h2 className="text-xl font-bold text-slate-900">创建新工单</h2>
+                    <h2 className="text-xl font-bold text-slate-900">Create a ticket</h2>
                     <p className="mt-2 text-sm text-slate-500">
-                      带 <span className="text-red-500">*</span> 为必填项。
+                      Fields marked <span className="text-red-500">*</span> are required.
                     </p>
 
                     {!apiConfigured && (
@@ -413,7 +429,7 @@ export default function Support() {
                         className="mt-5 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-800"
                       >
                         <Info className="mt-0.5 h-4 w-4 flex-shrink-0" />
-                        <span>客服工单服务尚未配置，请直接邮件联系我们。</span>
+                        <span>The support service is not configured yet. Please contact us by email.</span>
                       </div>
                     )}
 
@@ -424,7 +440,7 @@ export default function Support() {
                       >
                         <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
                         <div>
-                          <p className="text-sm font-semibold text-red-800">提交失败</p>
+                          <p className="text-sm font-semibold text-red-800">Submission failed</p>
                           <p className="mt-1 text-xs text-red-700">{submitError}</p>
                         </div>
                       </div>
@@ -433,7 +449,7 @@ export default function Support() {
                     <div className="mt-6 space-y-5">
                       <div>
                         <label htmlFor="support-email" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          邮箱 <span className="text-red-500">*</span>
+                          Email address <span className="text-red-500">*</span>
                         </label>
                         <input
                           id="support-email"
@@ -464,7 +480,7 @@ export default function Support() {
 
                       <div>
                         <label htmlFor="support-name" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          称呼（可选）
+                          Your name (optional)
                         </label>
                         <input
                           id="support-name"
@@ -473,7 +489,7 @@ export default function Support() {
                           value={formData.name}
                           onChange={handleChange}
                           className={inputClass("name")}
-                          placeholder="How should we address you?"
+                          placeholder="e.g. Alex Chen"
                           maxLength={limits.name.max}
                           aria-invalid={!!errors.name}
                         />
@@ -487,7 +503,7 @@ export default function Support() {
 
                       <div>
                         <label htmlFor="support-type" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          问题分类 <span className="text-red-500">*</span>
+                          Category <span className="text-red-500">*</span>
                         </label>
                         <select
                           id="support-type"
@@ -497,7 +513,7 @@ export default function Support() {
                           className={inputClass("type")}
                           aria-invalid={!!errors.type}
                         >
-                          <option value="">请选择分类...</option>
+                          <option value="">Choose a category...</option>
                           {types.map((option) => (
                             <option key={option.value} value={option.value}>
                               {option.label}
@@ -514,7 +530,7 @@ export default function Support() {
 
                       <div>
                         <label htmlFor="support-title" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          问题标题 <span className="text-red-500">*</span>
+                          Subject <span className="text-red-500">*</span>
                         </label>
                         <input
                           id="support-title"
@@ -523,7 +539,7 @@ export default function Support() {
                           value={formData.title}
                           onChange={handleChange}
                           className={inputClass("title")}
-                          placeholder="一句话说明问题"
+                          placeholder="One line describing the issue"
                           maxLength={limits.title.max}
                           aria-invalid={!!errors.title}
                         />
@@ -537,7 +553,7 @@ export default function Support() {
 
                       <div>
                         <label htmlFor="support-description" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          详细描述 <span className="text-red-500">*</span>
+                          Description <span className="text-red-500">*</span>
                         </label>
                         <textarea
                           id="support-description"
@@ -547,7 +563,7 @@ export default function Support() {
                           rows={6}
                           maxLength={limits.description.max}
                           className={`${inputClass("description")} resize-y`}
-                          placeholder="请描述发生了什么、你期望的结果，以及复现步骤..."
+                          placeholder="What happened, what you expected, and the steps to reproduce it..."
                           aria-invalid={!!errors.description}
                         />
                         <p className="mt-1 text-right text-[11px] text-slate-400">
@@ -582,17 +598,17 @@ export default function Support() {
                         {status === "submitting" ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            提交中...
+                            Submitting...
                           </>
                         ) : apiConfigured && !emailProofReady ? (
                           <>
                             <ShieldCheck className="h-4 w-4" />
-                            验证邮箱后提交
+                            Verify email to submit
                           </>
                         ) : (
                           <>
                             <Send className="h-4 w-4" />
-                            提交工单
+                            Submit ticket
                           </>
                         )}
                       </button>

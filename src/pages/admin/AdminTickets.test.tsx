@@ -68,16 +68,16 @@ describe("admin ticket console", () => {
 
     await user.click(await screen.findByText("Export is broken"));
     expect(await screen.findByText("INTERNAL: do not show")).toBeInTheDocument();
-    expect(screen.getByText(/仅内部可见/)).toBeInTheDocument();
+    expect(screen.getByText(/Internal only/)).toBeInTheDocument();
 
-    await user.type(screen.getByLabelText("回复内容"), "Checked with engineering");
-    await user.selectOptions(screen.getByLabelText("回复可见性"), "internal");
-    await user.click(screen.getByRole("button", { name: "发送" }));
+    await user.type(screen.getByLabelText("Reply body"), "Checked with engineering");
+    await user.selectOptions(screen.getByLabelText("Reply visibility"), "internal");
+    await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
       expect(adminTicketReply).toHaveBeenCalledWith("NX-ADM0001", "Checked with engineering", "internal")
     );
-    expect(await screen.findByText(/内部备注已保存/)).toBeInTheDocument();
+    expect(await screen.findByText(/Internal note saved/)).toBeInTheDocument();
   });
 
   it("shows a backend error when a status transition is refused", async () => {
@@ -90,7 +90,7 @@ describe("admin ticket console", () => {
     const user = userEvent.setup();
     render(<AdminTickets />);
     await user.click(await screen.findByText("Export is broken"));
-    await user.selectOptions(await screen.findByLabelText("状态"), "new");
+    await user.selectOptions(await screen.findByLabelText("Status"), "new");
     expect(await screen.findByRole("alert")).toHaveTextContent("Cannot move a ticket");
   });
 });
