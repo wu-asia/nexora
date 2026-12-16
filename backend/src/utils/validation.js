@@ -79,12 +79,12 @@ export function normalizeEmail(value) {
 export const EMAIL_DOMAIN_NOT_SUPPORTED = "EMAIL_DOMAIN_NOT_SUPPORTED";
 
 /**
- * The message shown to a visitor whose provider is not supported. Written in
- * Chinese because the audience is Chinese-speaking; the frontend may replace
- * it with its own copy, but the code above is what it should switch on.
+ * The message shown to a visitor whose provider is not supported. The API and
+ * the web UI are English-only; the frontend may still replace this with its own
+ * copy, but the code above is what it should switch on.
  */
 export const EMAIL_DOMAIN_NOT_SUPPORTED_MESSAGE =
-  "暂不支持该邮箱服务商，请使用 Gmail、Outlook、QQ 邮箱、网易邮箱等主流邮箱地址。";
+  "This email provider is not supported yet. Please use a mainstream provider such as Gmail, Outlook, QQ Mail, or NetEase Mail.";
 
 /**
  * Rejects strings containing NUL bytes or overlong JSON payloads before any

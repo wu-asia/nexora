@@ -158,7 +158,7 @@ test("send-code rejects an unsupported provider with the agreed error code", asy
     assert.equal(res.status, 400, `expected 400 for ${email}`);
     const body = await res.json();
     assert.equal(body.error, "EMAIL_DOMAIN_NOT_SUPPORTED", `wrong code for ${email}`);
-    assert.match(body.message, /暂不支持该邮箱服务商/);
+    assert.match(body.message, /not supported yet/);
   }
   assert.equal(sentEmails.length, 0, "the whitelist must run before the provider");
 });
