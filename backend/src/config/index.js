@@ -108,9 +108,10 @@ const allowedOrigins = optional("ALLOWED_ORIGINS", "http://localhost:5173")
   .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-// Legacy static bearer token for the admin API. Kept as an emergency
-// channel and for existing integrations; an empty value switches it off.
-// The primary admin path is username/password + server-side sessions.
+// Legacy static bearer token for the original contact-message routes ONLY.
+// Disabled by default: it has no administrator database identity and must never
+// act as an Owner. Enabling requires both a non-empty token and
+// ADMIN_TOKEN_ENABLED=true. The console recovers through bootstrap-owner.
 const adminToken = optional("ADMIN_TOKEN", "");
 
 const publicOrigin = optional(
@@ -128,7 +129,7 @@ export const config = {
 
   // --- Admin ---
   adminToken,
-  legacyAdminTokenEnabled: adminToken.length > 0 && bool("ADMIN_TOKEN_ENABLED", true),
+  legacyAdminTokenEnabled: adminToken.length > 0 && bool("ADMIN_TOKEN_ENABLED", false),
   // Sessions expire after this many seconds of inactivity.
   adminSessionTtlSeconds: int("ADMIN_SESSION_TTL_SECONDS", 12 * 3600, {
     min: 300,
@@ -144,8 +145,8 @@ export const config = {
   loginIpWindowSeconds: int("LOGIN_IP_WINDOW_SECONDS", 900, { min: 1 }),
   loginMaxAttemptsPerUser: int("LOGIN_MAX_ATTEMPTS_PER_USER", 10, { min: 1 }),
   loginUserWindowSeconds: int("LOGIN_USER_WINDOW_SECONDS", 3600, { min: 1 }),
-  // The first owner is seeded from this address at boot (never from a client).
-  adminOwnerEmail: optional("ADMIN_OWNER_EMAIL", "nexoranta@gmail.com").toLowerCase(),
+  // Owners are never seeded automatically. Use `npm run admin:bootstrap-owner`
+  // (explicit one-time procedure) to create or recover the first Owner.
   // Admin login codes are separate from visitor verification codes.
   adminCodeTtlSeconds: int("ADMIN_CODE_TTL_SECONDS", 600, { min: 60 }),
   adminCodeMaxAttempts: int("ADMIN_CODE_MAX_ATTEMPTS", 5, { min: 1, max: 20 }),
@@ -161,6 +162,16 @@ export const config = {
     "ADMIN_COOKIE_SAMESITE",
     isProduction ? "None" : "Lax"
   ),
+  // Impersonation uses a separate cookie and a short, non-extendable lifetime.
+  // The Owner's real session cookie is never replaced or revoked to start it.
+  adminImpersonationCookieName: optional(
+    "ADMIN_IMPERSONATION_COOKIE_NAME",
+    "nexora_impersonation"
+  ),
+  adminImpersonationTtlSeconds: int("ADMIN_IMPERSONATION_TTL_SECONDS", 900, {
+    min: 60,
+    max: 1800,
+  }),
 
   // --- Secrets ---
   ipSalt: secret("IP_SALT"),
@@ -243,6 +254,69 @@ export const config = {
   ),
   // Lifetime of the proof token issued after a successful verification.
   emailProofTtlSeconds: int("EMAIL_PROOF_TTL_SECONDS", 900, { min: 60 }),
+
+  // --- Registered user accounts ---
+  // Codes are separate from visitor verification codes and have their own
+  // daily quota ledger (user_email_send_log).
+  userCodeTtlSeconds: int("USER_CODE_TTL_SECONDS", 600, { min: 60 }),
+  userCodeMaxAttempts: int("USER_CODE_MAX_ATTEMPTS", 5, { min: 1, max: 20 }),
+  userCodeResendCooldownSeconds: int("USER_CODE_RESEND_COOLDOWN_SECONDS", 60, {
+    min: 0,
+  }),
+  userCodeDailyLimit: int("USER_CODE_DAILY_LIMIT", 6, { min: 1 }),
+  userCodeSendRateLimitPerIp: int("USER_CODE_SEND_RATE_LIMIT_PER_IP", 10, {
+    min: 1,
+  }),
+  userCodeSendRateLimitIpWindowSeconds: int(
+    "USER_CODE_SEND_RATE_LIMIT_IP_WINDOW_SECONDS",
+    3600,
+    { min: 1 }
+  ),
+  userCodeVerifyRateLimitPerIp: int("USER_CODE_VERIFY_RATE_LIMIT_PER_IP", 20, {
+    min: 1,
+  }),
+  userCodeVerifyRateLimitIpWindowSeconds: int(
+    "USER_CODE_VERIFY_RATE_LIMIT_IP_WINDOW_SECONDS",
+    900,
+    { min: 1 }
+  ),
+  // Login throttling (independent of the admin limits).
+  userLoginMaxAttemptsPerIp: int("USER_LOGIN_MAX_ATTEMPTS_PER_IP", 8, {
+    min: 1,
+  }),
+  userLoginIpWindowSeconds: int("USER_LOGIN_IP_WINDOW_SECONDS", 900, {
+    min: 1,
+  }),
+  userLoginMaxAttemptsPerEmail: int("USER_LOGIN_MAX_ATTEMPTS_PER_EMAIL", 10, {
+    min: 1,
+  }),
+  userLoginEmailWindowSeconds: int("USER_LOGIN_EMAIL_WINDOW_SECONDS", 3600, {
+    min: 1,
+  }),
+  // Sessions: 12h idle expiry, 30d absolute cap (independent cookie name/path).
+  userSessionTtlSeconds: int("USER_SESSION_TTL_SECONDS", 12 * 3600, {
+    min: 300,
+    max: 30 * 24 * 3600,
+  }),
+  userSessionMaxTtlSeconds: int("USER_SESSION_MAX_TTL_SECONDS", 30 * 24 * 3600, {
+    min: 3600,
+    max: 90 * 24 * 3600,
+  }),
+  userCookieName: optional("USER_COOKIE_NAME", "nexora_user"),
+  userCookieSecure: bool("USER_COOKIE_SECURE", isProduction),
+  userCookieSameSite: optional(
+    "USER_COOKIE_SAMESITE",
+    isProduction ? "None" : "Lax"
+  ),
+  // Authenticated ticket submission throttle (per user id).
+  userTicketRateLimitPerUser: int("USER_TICKET_RATE_LIMIT_PER_USER", 20, {
+    min: 1,
+  }),
+  userTicketRateLimitWindowSeconds: int(
+    "USER_TICKET_RATE_LIMIT_WINDOW_SECONDS",
+    600,
+    { min: 1 }
+  ),
 };
 
 /**

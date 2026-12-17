@@ -1,20 +1,16 @@
 /**
- * Supported email providers — the single source of truth for the whitelist.
+ * Legacy supported email providers.
  *
- * Why a whitelist at all: the verification-code endpoints send mail through a
- * paid provider. Without a restriction, anyone can point those endpoints at an
- * arbitrary address and burn the sending quota. Restricting to mainstream
- * providers also keeps deliverability predictable: these are domains whose
- * DKIM/SPF are configured, so codes land in the inbox instead of spam.
+ * These 31 domains were the original hardcoded allowlist. Migration 007 seeds
+ * them verbatim into the `email_domain_allowlist` table, which is now the
+ * single source of truth read at runtime (services/emailAllowlist.js). This
+ * module is kept only so tests can prove the migrated seed matches the legacy
+ * policy and as a historical reference; runtime code must not consult it.
  *
- * Rules for editing this file:
+ * Rules:
  *   - Every entry is a bare domain, lower-case, no "@", no scheme, no path.
  *   - Sub-domains are NOT implied. Adding "gmail.com" does not allow
- *     "mail.gmail.com" — matches are exact (see utils/emailDomain.js).
- *   - Keep the list alphabetical within each group so duplicates are obvious.
- *
- * Entries are validated at import time; a typo fails the boot rather than
- * silently narrowing or widening who can register.
+ *     "mail.gmail.com" — matches are exact.
  */
 
 /** International providers. */

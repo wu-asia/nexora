@@ -4,7 +4,7 @@ import * as codeRepo from "../repositories/verificationCodes.js";
 import * as adminRepo from "../repositories/admins.js";
 
 /** Aggregate read model for the console landing page. */
-export function dashboard() {
+export function dashboard(actor = null) {
   const tickets = feedbackRepo.getStats();
   const mail = codeRepo.sendLogStats();
   const todayTickets = getDb()
@@ -31,13 +31,17 @@ export function dashboard() {
       today: mail.today || 0,
       failedToday: mail.failedToday || 0,
     },
-    recentActivity: adminRepo.listAudit({ limit: 10 }).map((entry) => ({
-      id: entry.id,
-      actor: entry.username || entry.admin_email || "System",
-      action: entry.action,
-      targetType: entry.target_type,
-      targetId: entry.target_id,
-      at: entry.created_at,
-    })),
+    // The dashboard is available with a much narrower permission than the
+    // audit page. Never surface another administrator's activity here.
+    recentActivity: adminRepo
+      .listAudit({ limit: 10, adminId: actor?.role === "owner" ? null : actor?.id ?? null })
+      .map((entry) => ({
+        id: entry.id,
+        actor: entry.username || entry.admin_email || "System",
+        action: entry.action,
+        targetType: entry.target_type,
+        targetId: entry.target_id,
+        at: entry.created_at,
+      })),
   };
 }

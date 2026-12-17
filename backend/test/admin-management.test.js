@@ -125,12 +125,17 @@ test("an owner can add an admin, but duplicates are rejected", async () => {
     email: "newadmin@gmail.com",
     displayName: "New Admin",
     role: "admin",
+    password: "Initial-Admin-Pass-1",
   });
   assert.equal(created.status, 201);
-  assert.equal((await created.json()).admin.role, "admin");
+  const createdBody = await created.json();
+  assert.equal(createdBody.admin.role, "admin");
+  assert.equal(createdBody.admin.mustChangePassword, true);
+  assert.equal(createdBody.initialPassword, "Initial-Admin-Pass-1");
 
   const duplicate = await send("/api/admin/console/admins", "POST", {
     email: "NEWADMIN@gmail.com",
+    password: "Another-Admin-Pass-2",
   });
   assert.equal(duplicate.status, 409);
   assert.equal((await duplicate.json()).error, "admin_exists");
@@ -141,10 +146,20 @@ test("role changes are owner-only and revoke existing sessions", async () => {
   assert.equal(denied.status, 403);
 
   const newAdmin = adminRepo.findAdminByEmail("newadmin@gmail.com");
+  makeSession("newadmin@gmail.com", "admin");
   const promoted = await send(`/api/admin/console/admins/${newAdmin.id}/role`, "PATCH", { role: "owner" });
   assert.equal(promoted.status, 200);
   assert.equal((await promoted.json()).admin.role, "owner");
-  assert.equal(getDb().prepare("SELECT COUNT(*) AS n FROM admin_sessions WHERE admin_id = ?").get(newAdmin.id).n, 0);
+
+  const sessions = getDb()
+    .prepare("SELECT revoked_at FROM admin_sessions WHERE admin_id = ?")
+    .all(newAdmin.id);
+  assert.ok(sessions.length >= 1);
+  assert.ok(sessions.every((row) => row.revoked_at), "all target sessions must be revoked");
+
+  const deniedDelete = await send(`/api/admin/console/admins/${newAdmin.id}`, "DELETE", {}, adminHeaders);
+  assert.equal(deniedDelete.status, 403);
+  assert.equal((await deniedDelete.json()).error, "forbidden");
 });
 
 test("the last owner cannot be demoted or deleted", async () => {

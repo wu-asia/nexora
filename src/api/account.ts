@@ -1,0 +1,319 @@
+/**
+ * Registered user account API client.
+ *
+ * Mirrors src/api/admin.ts in shape: credentials are carried by the HttpOnly
+ * session cookie set by the server; this module never reads that cookie. The
+ * CSRF token is returned once at login, held in memory and mirrored into
+ * storage under its own key so it never collides with the admin token.
+ *
+ * The session cookie persists across tabs and browser restarts (Max-Age), so
+ * the token must survive the same lifetime: sessionStorage is tab-scoped and
+ * a new tab would restore the signed-in user without any CSRF token, making
+ * every write fail with 403. sessionStorage is still preferred per tab, with
+ * localStorage as the cross-tab fallback; logout clears both.
+ *
+ * Every function returns a discriminated result instead of throwing, because
+ * every failure mode here is something the UI must render.
+ */
+
+import { getApiBaseUrl } from "../config/site";
+import type { FeedbackType, TicketDetail, TicketStatus } from "./feedback";
+
+const CSRF_KEY = "nexora.account.csrf";
+const TIMEOUT_MS = 60_000;
+let csrfToken = "";
+
+function readStoredCsrfToken(): string {
+  try {
+    const fromSession = sessionStorage.getItem(CSRF_KEY);
+    if (fromSession) return fromSession;
+  } catch {
+    /* fall through to localStorage */
+  }
+  try {
+    return localStorage.getItem(CSRF_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAccountCsrfToken(token: string): void {
+  csrfToken = token;
+  try {
+    if (token) sessionStorage.setItem(CSRF_KEY, token);
+    else sessionStorage.removeItem(CSRF_KEY);
+  } catch {
+    /* storage may be disabled; in-memory token still works */
+  }
+  try {
+    if (token) localStorage.setItem(CSRF_KEY, token);
+    else localStorage.removeItem(CSRF_KEY);
+  } catch {
+    /* storage may be disabled; in-memory token still works */
+  }
+}
+
+export function getAccountCsrfToken(): string {
+  if (csrfToken) return csrfToken;
+  csrfToken = readStoredCsrfToken();
+  return csrfToken;
+}
+
+export function clearAccountCsrfToken(): void {
+  setAccountCsrfToken("");
+}
+
+export interface AccountUser {
+  id: number;
+  email: string;
+  displayName: string | null;
+  emailVerified: boolean;
+  createdAt?: string;
+}
+
+export interface AccountSession {
+  ok: true;
+  user: AccountUser;
+  csrfToken?: string;
+  expiresInSeconds?: number;
+}
+
+export type AccountErrorCode =
+  | "not_configured"
+  | "network_error"
+  | "validation_failed"
+  | "EMAIL_DOMAIN_NOT_SUPPORTED"
+  | "email_taken"
+  | "invalid_credentials"
+  | "unauthorized"
+  | "rate_limited"
+  | "email_delivery_failed"
+  | "email_not_configured"
+  | "invalid_code"
+  | "code_expired"
+  | "code_already_used"
+  | "code_invalidated"
+  | "csrf_failed"
+  | "forbidden"
+  | "not_found"
+  | "payload_too_large"
+  | "invalid_json"
+  | "unsupported_media_type"
+  | "server_error"
+  | "unknown";
+
+export interface AccountFailure {
+  ok: false;
+  code: AccountErrorCode;
+  message: string;
+  status?: number;
+  fields?: Record<string, string>;
+  retryAfterSeconds?: number;
+}
+
+export type AccountResult<T> = T | AccountFailure;
+
+export interface AccountCodeResult {
+  ok: true;
+  email?: string;
+  expiresInSeconds: number;
+  resendAfterSeconds: number;
+  quotaRemaining: number | null;
+}
+
+export interface AccountTicketSummary {
+  id: number;
+  reference: string;
+  type: FeedbackType;
+  title: string;
+  status: TicketStatus;
+  descriptionPreview: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccountTicketList {
+  ok: true;
+  total: number;
+  tickets: AccountTicketSummary[];
+}
+
+export interface CreatedAccountTicket {
+  ok: true;
+  reference: string;
+  accessToken: string;
+  ticket: {
+    reference: string;
+    type: FeedbackType;
+    title: string;
+    status: TicketStatus;
+    createdAt: string;
+    updatedAt: string;
+    isAnonymous: boolean;
+  };
+}
+
+export interface AccountReplyResult {
+  ok: true;
+  reply: {
+    id: number;
+    author: "visitor";
+    authorName: string;
+    body: string;
+  };
+  status: TicketStatus;
+  updatedAt: string;
+}
+
+const MESSAGES: Partial<Record<AccountErrorCode, string>> = {
+  not_configured: "The account service has no API address configured.",
+  network_error: "Network connection failed. Check your connection and try again.",
+  validation_failed: "Check the highlighted fields and try again.",
+  EMAIL_DOMAIN_NOT_SUPPORTED: "This email domain is not currently supported.",
+  email_taken: "An account with this email address already exists. Please sign in instead.",
+  invalid_credentials: "That email address and password do not match an account.",
+  unauthorized: "Please sign in to your account.",
+  rate_limited: "Too many requests. Please wait a moment and try again.",
+  email_delivery_failed: "We could not send the email. Please try again shortly.",
+  email_not_configured: "Email delivery is currently unavailable. Please try again later.",
+  invalid_code: "That code is not valid. Check it and try again.",
+  code_expired: "That code has expired. Please request a new one.",
+  code_already_used: "That code has already been used. Please request a new one.",
+  code_invalidated:
+    "Too many incorrect attempts, so this code was cancelled. Please request a new one.",
+  csrf_failed: "Security check failed. Refresh the page and try again.",
+  forbidden: "You do not have access to that action.",
+  not_found: "We could not find what you were looking for.",
+  payload_too_large: "That content is too long. Shorten it and try again.",
+  invalid_json: "The request was malformed. Refresh the page and try again.",
+  unsupported_media_type: "The request was malformed. Refresh the page and try again.",
+  server_error: "The service is temporarily unavailable. Please try again later.",
+};
+
+function failure(status: number, body: Record<string, unknown> | null): AccountFailure {
+  // A bare 404 without an API error code means no route matched: stale build
+  // or wrong base URL. Structured 404s (ticket not found) carry `error`.
+  if (status === 404 && typeof body?.error !== "string") {
+    return {
+      ok: false,
+      code: "not_found",
+      message:
+        "The account service did not recognise this request (HTTP 404). The site may be running an older API build — refresh the page and try again.",
+      status,
+    };
+  }
+  const raw = typeof body?.error === "string" ? body.error : "unknown";
+  const code = raw as AccountErrorCode;
+  const message =
+    typeof body?.message === "string" && body.message
+      ? body.message
+      : MESSAGES[code] || "Something went wrong. Please try again.";
+  const result: AccountFailure = { ok: false, code, message, status };
+  if (body?.fields && typeof body.fields === "object") {
+    result.fields = body.fields as Record<string, string>;
+  }
+  if (typeof body?.retryAfterSeconds === "number") {
+    result.retryAfterSeconds = body.retryAfterSeconds;
+  }
+  return result;
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  write = false
+): Promise<AccountResult<T>> {
+  const base = getApiBaseUrl();
+  if (!base) return failure(0, { error: "not_configured" });
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (write) {
+    const token = getAccountCsrfToken();
+    if (token) headers["X-CSRF-Token"] = token;
+  }
+
+  try {
+    const res = await fetch(`${base}${path}`, {
+      ...init,
+      credentials: "include",
+      cache: "no-store",
+      headers,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = (await res.json()) as Record<string, unknown>;
+    } catch {
+      body = null;
+    }
+    if (!res.ok || body?.ok !== true) return failure(res.status, body);
+    return body as T;
+  } catch {
+    return failure(0, { error: "network_error" });
+  }
+}
+
+type Send = <T = { ok: true }>(path: string, body?: unknown) => Promise<AccountResult<T>>;
+
+const post: Send = (path, body = {}) =>
+  request(path, { method: "POST", body: JSON.stringify(body) }, true);
+const patch: Send = (path, body = {}) =>
+  request(path, { method: "PATCH", body: JSON.stringify(body) }, true);
+const get: Send = (path) => request(path, { method: "GET" });
+
+// --- Auth ------------------------------------------------------------------
+
+export const registerAccount = (input: {
+  email: string;
+  password: string;
+  displayName?: string;
+}) => post<AccountCodeResult>("/api/auth/register", input);
+
+export const verifyAccountEmail = (email: string, code: string) =>
+  post<{ ok: true; email: string; verified: boolean }>("/api/auth/verify-email", {
+    email,
+    code,
+  });
+
+export const resendAccountVerification = (email: string) =>
+  post<AccountCodeResult>("/api/auth/resend-verification", { email });
+
+export const loginAccount = (email: string, password: string) =>
+  post<AccountSession>("/api/auth/login", { email, password });
+
+export const logoutAccount = () => post("/api/auth/logout");
+
+export const accountMe = () => get<{ ok: true; user: AccountUser }>("/api/auth/me");
+
+export const forgotAccountPassword = (email: string) =>
+  post<AccountCodeResult>("/api/auth/forgot-password", { email });
+
+export const resetAccountPassword = (email: string, code: string, newPassword: string) =>
+  post("/api/auth/reset-password", { email, code, newPassword });
+
+// --- Profile + personal tickets -------------------------------------------
+
+export const updateAccountProfile = (displayName: string) =>
+  patch<{ ok: true; user: AccountUser }>("/api/user/profile", { displayName });
+
+export const listAccountTickets = (query = "") =>
+  get<AccountTicketList>(`/api/user/tickets${query}`);
+
+export const getAccountTicket = (id: string) =>
+  get<{ ok: true; ticket: TicketDetail }>(`/api/user/tickets/${encodeURIComponent(id)}`);
+
+export const createAccountTicket = (input: {
+  type: FeedbackType;
+  title: string;
+  description: string;
+  name?: string;
+}) => post<CreatedAccountTicket>("/api/user/tickets", input);
+
+export const replyAccountTicket = (id: string, body: string) =>
+  post<AccountReplyResult>(
+    `/api/user/tickets/${encodeURIComponent(id)}/replies`,
+    { body }
+  );

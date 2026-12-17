@@ -92,6 +92,7 @@ test("an admin can list and filter tickets", async () => {
   const res = await request("/api/admin/console/tickets?status=new&type=bug&search=console");
   assert.equal(res.status, 200);
   const body = await res.json();
+  assert.equal(body.ok, true);
   assert.equal(body.total, 1);
   assert.equal(body.tickets[0].reference, reference);
   assert.equal(body.tickets[0].isAnonymous, false);

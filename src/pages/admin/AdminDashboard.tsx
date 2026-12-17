@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { adminDashboard, type DashboardData } from "../../api/admin";
 
 const CARDS = [
-  { key: "total", label: "工单总数" },
-  { key: "new", label: "待处理" },
-  { key: "open", label: "处理中" },
-  { key: "resolved", label: "已解决" },
-  { key: "today", label: "今日新增" },
+  { key: "total", label: "Total tickets" },
+  { key: "new", label: "Unassigned" },
+  { key: "open", label: "Open" },
+  { key: "resolved", label: "Resolved" },
+  { key: "today", label: "New today" },
 ];
 
 export default function AdminDashboard() {
@@ -39,18 +39,18 @@ export default function AdminDashboard() {
 
       <section className="grid gap-4 md:grid-cols-2">
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h2 className="mb-3 text-lg font-semibold">邮件发送</h2>
+          <h2 className="mb-3 text-lg font-semibold">Email delivery</h2>
           <dl className="grid grid-cols-2 gap-3 text-sm">
-            <div><dt className="text-slate-400">累计发送</dt><dd className="text-lg">{data.mail.sent ?? 0}</dd></div>
-            <div><dt className="text-slate-400">发送失败</dt><dd className="text-lg">{data.mail.failed ?? 0}</dd></div>
-            <div><dt className="text-slate-400">今日发送</dt><dd className="text-lg">{data.mail.today ?? 0}</dd></div>
-            <div><dt className="text-slate-400">今日失败</dt><dd className="text-lg">{data.mail.failedToday ?? 0}</dd></div>
+            <div><dt className="text-slate-400">Sent</dt><dd className="text-lg">{data.mail.sent ?? 0}</dd></div>
+            <div><dt className="text-slate-400">Failed</dt><dd className="text-lg">{data.mail.failed ?? 0}</dd></div>
+            <div><dt className="text-slate-400">Sent today</dt><dd className="text-lg">{data.mail.today ?? 0}</dd></div>
+            <div><dt className="text-slate-400">Failed today</dt><dd className="text-lg">{data.mail.failedToday ?? 0}</dd></div>
           </dl>
         </div>
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h2 className="mb-3 text-lg font-semibold">最近活动</h2>
+          <h2 className="mb-3 text-lg font-semibold">Recent activity</h2>
           {data.recentActivity.length === 0 ? (
-            <p className="text-sm text-slate-400">暂无活动记录。</p>
+            <p className="text-sm text-slate-400">No activity recorded yet.</p>
           ) : (
             <ul className="space-y-2 text-sm">
               {data.recentActivity.map((entry) => (

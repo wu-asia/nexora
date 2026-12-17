@@ -15,6 +15,9 @@ process.env.DB_PATH = path.join(tmpDir, "rate.db");
 process.env.IP_SALT = "test-salt-value-long-enough";
 process.env.FORM_SECRET = "test-form-secret-long-enough";
 process.env.ADMIN_TOKEN = "test-admin-token-for-rate-tests";
+// Explicitly enable the legacy bearer guard so the "no credentials → 401"
+// boundary is exercised (disabled guard would answer 503).
+process.env.ADMIN_TOKEN_ENABLED = "true";
 // This file validates the contact form limiter only; the legacy admin token
 // guard is covered by infra.test.js and api.test.js.
 process.env.ALLOWED_ORIGINS = "http://localhost:5173";

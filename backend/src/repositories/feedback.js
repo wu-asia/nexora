@@ -19,13 +19,15 @@ const LIST_COLUMNS = `
   f.id, f.reference, f.type, f.title, f.status,
   substr(f.description, 1, 180) AS description_preview,
   length(f.description)         AS description_length,
-  f.submitter_name, f.contact_email, f.is_anonymous,
+  f.submitter_name, f.contact_email, f.is_anonymous, f.user_id,
+  u.display_name AS user_display_name,
   f.admin_unread, f.created_at, f.updated_at
 `;
 
 const DETAIL_COLUMNS = `
   f.id, f.reference, f.type, f.title, f.description, f.status,
-  f.submitter_name, f.contact_email, f.is_anonymous,
+  f.submitter_name, f.contact_email, f.is_anonymous, f.user_id,
+  u.display_name AS user_display_name,
   f.admin_unread, f.visit_count, f.created_at, f.updated_at, f.closed_at,
   f.token_issued_at
 `;
@@ -40,8 +42,8 @@ export function insertFeedback(ticket) {
       `INSERT INTO feedback
          (reference, type, title, description, status,
           submitter_name, contact_email, is_anonymous,
-          access_token_hash, ip_hash, user_agent)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          access_token_hash, ip_hash, user_agent, user_id, claimed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ticket.reference,
@@ -54,7 +56,9 @@ export function insertFeedback(ticket) {
       ticket.isAnonymous ? 1 : 0,
       ticket.accessTokenHash,
       ticket.ipHash,
-      ticket.userAgent
+      ticket.userAgent,
+      ticket.userId ?? null,
+      ticket.claimedAt ?? null
     );
   return Number(info.lastInsertRowid);
 }
@@ -179,6 +183,7 @@ export function listForAdmin({
     .prepare(
       `SELECT ${LIST_COLUMNS}
          FROM feedback f
+         LEFT JOIN users u ON u.id = f.user_id
          ${whereSql}
         ORDER BY ${orderBy}
         LIMIT ? OFFSET ?`
@@ -188,16 +193,99 @@ export function listForAdmin({
   return { total, unread, rows };
 }
 
+// ---------------------------------------------------------------------------
+// Reads — registered user (ownership enforced in SQL: user_id = ?)
+// ---------------------------------------------------------------------------
+
+const USER_DETAIL_COLUMNS = `
+  f.id, f.reference, f.type, f.title, f.description, f.status,
+  f.submitter_name, f.contact_email, f.is_anonymous,
+  f.visit_count, f.created_at, f.updated_at, f.closed_at,
+  f.token_issued_at, f.user_id, f.claimed_at
+`;
+
+function clampLimit(limit, fallback = 20, max = 50) {
+  const value = Number.parseInt(limit, 10);
+  if (!Number.isFinite(value) || value < 1) return fallback;
+  return Math.min(value, max);
+}
+
+function clampOffset(offset) {
+  const value = Number.parseInt(offset, 10);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Paginated tickets owned by one user. The user_id predicate is mandatory. */
+export function listForUser(userId, { status = null, limit = 20, offset = 0 } = {}) {
+  const database = getDb();
+  const safeLimit = clampLimit(limit);
+  const safeOffset = clampOffset(offset);
+  const where = ["f.user_id = ?"];
+  const params = [userId];
+  if (status) {
+    where.push("f.status = ?");
+    params.push(status);
+  }
+  const whereSql = `WHERE ${where.join(" AND ")}`;
+  const total = database
+    .prepare(`SELECT COUNT(*) AS n FROM feedback f ${whereSql}`)
+    .get(...params).n;
+  const rows = database
+    .prepare(
+      `SELECT f.id, f.reference, f.type, f.title, f.status,
+              substr(f.description, 1, 180) AS description_preview,
+              f.created_at, f.updated_at
+         FROM feedback f
+         ${whereSql}
+        ORDER BY f.created_at DESC, f.id DESC
+        LIMIT ? OFFSET ?`
+    )
+    .all(...params, safeLimit, safeOffset);
+  return { total, rows };
+}
+
+/** One owned ticket by reference; a non-owner gets undefined, never a row. */
+export function findForUserByReference(userId, reference) {
+  return getDb()
+    .prepare(
+      `SELECT ${USER_DETAIL_COLUMNS}
+         FROM feedback f
+        WHERE f.user_id = ? AND f.reference = ?`
+    )
+    .get(userId, reference);
+}
+
+/** One owned ticket by numeric id (also enforced by user_id). */
+export function findForUserById(userId, id) {
+  return getDb()
+    .prepare(
+      `SELECT ${USER_DETAIL_COLUMNS}
+         FROM feedback f
+        WHERE f.user_id = ? AND f.id = ?`
+    )
+    .get(userId, id);
+}
+
 /** Full ticket for the admin view — includes contact details. */
 export function findByReference(reference) {
   return getDb()
-    .prepare(`SELECT ${DETAIL_COLUMNS} FROM feedback f WHERE f.reference = ?`)
+    .prepare(
+      `SELECT ${DETAIL_COLUMNS}
+         FROM feedback f
+         LEFT JOIN users u ON u.id = f.user_id
+        WHERE f.reference = ?`
+    )
     .get(reference);
 }
 
 export function findById(id) {
   return getDb()
-    .prepare(`SELECT ${DETAIL_COLUMNS} FROM feedback f WHERE f.id = ?`)
+    .prepare(
+      `SELECT ${DETAIL_COLUMNS}
+         FROM feedback f
+         LEFT JOIN users u ON u.id = f.user_id
+        WHERE f.id = ?`
+    )
     .get(id);
 }
 

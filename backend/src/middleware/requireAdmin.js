@@ -2,22 +2,28 @@ import { config } from "../config/index.js";
 import { safeTokenEquals } from "../utils/token.js";
 
 /**
- * Legacy static bearer-token guard, kept for the original contact-message
- * admin endpoints and as an emergency access channel.
+ * Legacy static bearer-token guard for the original contact-message admin
+ * endpoints ONLY (`/api/admin/messages*`).
  *
- * The support centre uses username/password sessions (see Phase 5); this
- * middleware stays deliberately independent of that so disabling the static
- * token can never lock an operator out of nothing but the old routes.
+ * This channel is deliberately separate from the console session system:
+ *   - it is disabled unless ADMIN_TOKEN is non-empty AND
+ *     ADMIN_TOKEN_ENABLED=true (the default is disabled);
+ *   - it carries no database administrator identity, role, or Owner authority
+ *     and is never accepted by /api/admin/console or /api/admin/auth;
+ *   - disabling it never locks anyone out of the console — Owner/Admin access
+ *     is recovered through the explicit `npm run admin:bootstrap-owner`
+ *     procedure (recipient of the allow-listed account's email) plus the normal
+ *     email/password session login.
  *
- * If ADMIN_TOKEN is unset (or ADMIN_TOKEN_ENABLED=false) the route does not
- * exist — it answers 503 rather than exposing messages without auth.
+ * If the channel is not explicitly enabled the route does not exist — it
+ * answers 503 rather than exposing messages without auth.
  */
 export function requireAdmin(req, res, next) {
   if (!config.legacyAdminTokenEnabled) {
     return res.status(503).json({
       ok: false,
       error: "admin_disabled",
-      message: "Admin access is not configured.",
+      message: "The legacy admin channel is not enabled.",
     });
   }
 

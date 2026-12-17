@@ -13,17 +13,15 @@ import adminRoutes from "./routes/admin.js";
 import adminAuthRoutes from "./routes/adminAuth.js";
 import adminConsoleRoutes from "./routes/adminConsole.js";
 import authRoutes from "./routes/auth.js";
-import { ensureOwnerSeed } from "./services/adminAuth.js";
+import userAuthRoutes from "./routes/userAuth.js";
+import userRoutes from "./routes/user.js";
 
 /**
  * Builds the Express application. Kept free of side effects (no listen, no
- * file writes) so tests can mount it on an ephemeral port.
+ * file writes, no account seeding) so tests can mount it on an ephemeral port.
+ * The first Owner is created only through the explicit bootstrap CLI.
  */
 export function createApp() {
-  // Idempotent: the configured owner address is inserted once, never taken
-  // from a request. No password is written to disk.
-  ensureOwnerSeed();
-
   const app = express();
 
   // Behind the InstaBox HTTPS proxy the client IP arrives in X-Forwarded-For.
@@ -53,6 +51,12 @@ export function createApp() {
 
   // --- Email verification (Resend-backed) ---
   app.use("/api/auth", authRoutes);
+
+  // --- Registered user authentication (cookies + CSRF) ---
+  app.use("/api/auth", userAuthRoutes);
+
+  // --- Registered user account + personal tickets ---
+  app.use("/api/user", userRoutes);
 
   // --- Admin console authentication (cookies + CSRF) ---
   app.use("/api/admin/auth", adminAuthRoutes);

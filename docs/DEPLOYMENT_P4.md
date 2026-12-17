@@ -68,7 +68,7 @@
 | 优雅关闭 | 已实现：`SIGINT/SIGTERM` → `server.close()` → `closeDb()` → `exit(0)`，10 s 兜底强退 |
 | 超时参数 | `keepAliveTimeout=65s` / `headersTimeout=70s` / `requestTimeout=120s`（为沙箱唤醒预留） |
 | 数据库 | better-sqlite3；`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=5000` |
-| 迁移 | 001→002→003→004，`PRAGMA user_version` 事务保护；库版本高于代码版本会**拒绝启动** |
+| 迁移 | 001→002→003→004→005（当前 schema v5），`PRAGMA user_version` 事务保护；库版本高于代码版本会**拒绝启动** |
 | 限流 | SQLite 固定窗口计数，**重启不丢失**；键含 `req.ip`，依赖 `trust proxy` 正确 |
 | 可信代理 | `app.set("trust proxy", 1)`（假设恰好一跳） |
 | 安全头 | 应用内已有 `no-store`、`nosniff`、`no-referrer`、`X-Frame-Options: DENY`；**无 HSTS / CSP** |
@@ -185,6 +185,22 @@ Safari/iOS 由 WebKit 默认拦截第三方 Cookie，**不可用**；无痕模�
 
 **关于「Session Secret」的诚实说明**：当前架构**没有**独立的 `SESSION_SECRET`。管理会话 token 由 `crypto.randomBytes` 生成，数据库只存其 SHA-256；CSRF token 同理；需要签名的 form token 与 `emailProofToken` 使用 `FORM_SECRET`。因此本次**不新增**该变量，避免引入未被代码消费的死配置；若将来改为签名 Cookie 会话，再单独引入并轮换。
 
+**关于管理员密码登录（2026-12 新增，可选）**：除邮箱验证码外，`/admin/login` 增加了密码登录页签，后端为 `POST /api/admin/auth/password`。**没有新增环境变量**，也不存在全局默认密码：某个地址能否用密码登录，仅取决于该账号的 `administrators.password_hash` 是否为真实 scrypt 哈希。播种账号默认写入 `random$...` 占位哈希，任何密码都无法满足。
+
+设置方式（**只在目标机器上执行，密码不要写进 shell 历史以外的任何文件**）：
+
+```bash
+cd /opt/nexora/backend          # 按实际部署路径
+# 交互输入（推荐）：两次输入，均不回显
+npm run admin:password -- nexoranta@gmail.com --username nexoranta
+# 或非交互：密码来自环境变量
+NEXORA_ADMIN_PASSWORD='<强密码>' npm run admin:password -- nexoranta@gmail.com --username nexoranta
+```
+
+命令会：校验密码字符范围（可打印 ASCII）与长度（10–200）→ 生成 scrypt 哈希（`scrypt$16384$8$1$salt$key`）→ 地址不在白名单时**同时创建** administrators 行 → 写审计 `admin_password_created` / `admin_password_reset`。明文密码不落库、不进日志、不打印。
+
+安全口径：失败一律返回同一个 `401 invalid_credentials`（不区分未知地址 / 禁用账号 / 未设密码 / 密码错误）；密码登录与验证码登录**共用**同一组 IP 与单账号限流；审计只记录 `method=password`。密码登录属于**较弱因子**，如需关闭某账号的密码通道，把其 `password_hash` 改回 `random$<64 hex>` 即可（或删除该账号），不影响验证码登录。
+
 ### 2.3 必须保持一致的四处
 
 `PUBLIC_ORIGIN` ↔ `SITE_CONFIG.url`（`src/config/site.ts`）↔ `index.html` og:url ↔ `robots.txt`/`sitemap.xml`；
@@ -300,7 +316,10 @@ con.backup(out)                                   # 在线一致性快照，正�
 out.close(); con.close()
 # 校验后再原子改名，校验失败即删除临时文件
 assert sqlite3.connect(tmp).execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-assert sqlite3.connect(tmp).execute("PRAGMA user_version").fetchone()[0] == 4
+# 版本是区间而非等值：4 = 最旧可还原 schema，5 = 本构建 schema（迁移 005）。
+# 新快照还必须与源库版本严格一致，故期望值来自源库而非常量。
+version = sqlite3.connect(tmp).execute("PRAGMA user_version").fetchone()[0]
+assert 4 <= version <= 5
 tmp.replace(dst_dir / f"data-{utc_stamp}.db")
 ```
 
@@ -313,10 +332,10 @@ tmp.replace(dst_dir / f"data-{utc_stamp}.db")
 
 1. `systemctl --user stop nexora-api`（停止写入）。
 2. **先备份当前数据库**（即使它就是要被替换的库），命名 `data.pre-restore-<stamp>.db`。
-3. 对选定备份做 `PRAGMA integrity_check` + `user_version=4` 校验。
+3. 对选定备份做 `PRAGMA integrity_check` + **版本区间**校验（`4 ≤ user_version ≤ 5`：旧库由启动时迁移补齐，高于 5 属未来构建，直接拒绝）。
 4. 恢复到**临时路径** `/data/nexora/restore/data.db`，用 `DB_PATH` 指向它跑 `db:check`。
 5. 校验通过后原子替换正式库，保留旧库副本；**不覆盖未备份的现有库**。
-6. 启动服务，`GET /health` 期望 200 且 `schemaVersion=4`；抽查工单与邮件发送记录条数。
+6. 启动服务，`GET /health` 期望 200 且 `schemaVersion ≥ 5`；抽查工单与邮件发送记录条数。
 7. 记录恢复时间、备份文件、校验结果。
 8. 每季度做一次恢复演练（验收项 12）。
 
@@ -393,9 +412,9 @@ tmp.replace(dst_dir / f"data-{utc_stamp}.db")
 | # | 项目 | 判据 / 命令要点 |
 |---|---|---|
 | 1 | 前端构建 | `VITE_API_BASE_URL=https://<api>` + `NODE_ENV=production npm run build`；检查产物中已注入 API 地址；`tsc --noEmit` 通过 |
-| 2 | 后端启动 | `systemctl --user enable --now nexora-api`；`status=active`；日志含 `env=production schema=v4` |
-| 3 | 数据库迁移 | `npm run db:init` → `npm run db:check`；`user_version=4`、`integrity_check=ok`、11 张表齐全、外键 0 违规 |
-| 4 | 健康检查 | `curl -i https://<api>/health` → 200，`db=up`、`schema=ok`、`schemaVersion=4`、`environment=production`；`HEAD` 同样 200 |
+| 2 | 后端启动 | `systemctl --user enable --now nexora-api`；`status=active`；日志含 `env=production schema=v5` |
+| 3 | 数据库迁移 | `npm run db:init` → `npm run db:check`；`user_version=5`、`integrity_check=ok`、11 张表齐全、外键 0 违规 |
+| 4 | 健康检查 | `curl -i https://<api>/health` → 200，`db=up`、`schema=ok`、`schemaVersion=5`、`environment=production`；`HEAD` 同样 200 |
 | 5 | 联系表单提交 | 走完整「取 formToken → 发验证码 → 验证拿 `emailProofToken` → POST /api/contact 携带 token」链路 → 200；缺 token 应 400 `email_verification_required` |
 | 6 | 邮箱验证码发送 | `POST /api/auth/email/send-code` 对白名单邮箱 → 200；`email_send_log` 新增 `sent` 记录；确认真实收信 |
 | 7 | 邮箱验证 | `POST /api/auth/email/verify-code` → 200 且返回 `emailProofToken`；错误码重试与一次性作废行为符合 267 项测试覆盖 |

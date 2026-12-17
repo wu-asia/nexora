@@ -23,6 +23,7 @@ process.env.LOG_LEVEL = "error";
 const { createApp } = await import("../src/app.js");
 const { getDb, closeDb } = await import("../src/database/index.js");
 const adminRepo = await import("../src/repositories/admins.js");
+const policyRepo = await import("../src/repositories/emailPolicy.js");
 
 const app = createApp();
 let server;
@@ -63,6 +64,18 @@ test.before(async () => {
   admin = makeSession("agent@gmail.com", "admin");
   ownerHeaders = { Cookie: owner.cookie, "X-CSRF-Token": owner.csrf, "Content-Type": "application/json" };
   adminHeaders = { Cookie: admin.cookie, "X-CSRF-Token": admin.csrf, "Content-Type": "application/json" };
+
+  // No Owner override is auto-seeded anymore. Seed an explicit override row
+  // (the same data an operator would have in an existing database) so the
+  // overview/quota behaviour can still be verified.
+  const ownerRow = adminRepo.findAdminByEmail("owner@gmail.com");
+  policyRepo.upsertOverride({
+    email: "owner@gmail.com",
+    dailyLimit: null,
+    cooldownSeconds: 0,
+    note: "Test owner address override",
+    adminId: ownerRow.id,
+  });
 });
 
 test.after(async () => {
@@ -80,7 +93,7 @@ function send(pathname, method, body, headers = ownerHeaders) {
   });
 }
 
-test("mail overview exposes the default policy and the seeded owner override", async () => {
+test("mail overview exposes the default policy and an existing per-address override", async () => {
   const res = await fetch(`${baseUrl}/api/admin/console/mail`, {
     headers: { Cookie: owner.cookie },
   });
@@ -174,7 +187,7 @@ test("per-address overrides can raise limits without changing the default", asyn
   assert.equal((await removed.json()).removed, true);
 });
 
-test("the seeded owner address bypasses the per-address quota", async () => {
+test("an existing per-address override bypasses the per-address quota", async () => {
   const res = await send("/api/auth/email/send-code", "POST", { email: "owner@gmail.com" }, {
     "Content-Type": "application/json",
   });

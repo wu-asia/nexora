@@ -146,7 +146,7 @@ export function useEmailVerification({ email }: Options): VerificationState {
     async (value?: string) => {
       const candidate = (value ?? code).trim();
       if (candidate.length !== 6) {
-        setError("请输入完整的 6 位验证码。");
+        setError("Enter the complete six-digit verification code.");
         return;
       }
       // Ref, not state: guards against several calls in the same tick.

@@ -20,7 +20,9 @@ const server = app.listen(config.port, "0.0.0.0", () => {
     `[nexora-api] listening on http://0.0.0.0:${config.port}`,
     `[nexora-api] env=${config.isProduction ? "production" : "development"} schema=v${LATEST_VERSION} db=${config.dbPath}`,
     `[nexora-api] cors allow-list: ${config.allowedOrigins.join(", ")}`,
-    `[nexora-api] legacy admin token: ${config.legacyAdminTokenEnabled ? "enabled" : "disabled"}`,
+    `[nexora-api] legacy contact-message token (non-console): ${
+      config.legacyAdminTokenEnabled ? "enabled" : "disabled"
+    }`,
   ];
   console.log(lines.join("\n"));
 });

@@ -8,6 +8,8 @@ import {
   getFeedbackMeta,
   getFeedbackToken,
 } from "../api/feedback";
+import { createAccountTicket } from "../api/account";
+import { useOptionalAccount } from "../context/AccountContext";
 import { useEmailVerification } from "../hooks/useEmailVerification";
 import type { VerificationState } from "../hooks/useEmailVerification";
 
@@ -17,9 +19,37 @@ vi.mock("../api/feedback", () => ({
   getFeedbackToken: vi.fn(),
 }));
 
+vi.mock("../api/account", () => ({
+  createAccountTicket: vi.fn(),
+}));
+
+vi.mock("../context/AccountContext", () => ({
+  useOptionalAccount: vi.fn(),
+}));
+
 vi.mock("../hooks/useEmailVerification", () => ({
   useEmailVerification: vi.fn(),
 }));
+
+const ADA = {
+  id: 7,
+  email: "ada@example.com",
+  displayName: "Ada Lovelace",
+  emailVerified: true,
+  createdAt: "2026-01-01 09:00:00",
+};
+
+function signedInAccount(overrides: Record<string, unknown> = {}) {
+  return {
+    user: ADA,
+    status: "authenticated" as const,
+    setSession: vi.fn(),
+    updateUser: vi.fn(),
+    refresh: vi.fn(async () => ADA),
+    logout: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
 
 const noop = vi.fn(async () => {});
 
@@ -42,11 +72,11 @@ function makeVerification(overrides: Partial<VerificationState> = {}): Verificat
 }
 
 async function fillForm(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(await screen.findByLabelText(/^邮箱/), "me@example.com");
-  await user.selectOptions(await screen.findByLabelText(/问题分类/), "bug");
-  await user.type(await screen.findByLabelText(/问题标题/), "Export button broken");
+  await user.type(await screen.findByLabelText(/^Email address/), "me@example.com");
+  await user.selectOptions(await screen.findByLabelText(/^Category/), "bug");
+  await user.type(await screen.findByLabelText(/^Subject/), "Export button broken");
   await user.type(
-    await screen.findByLabelText(/详细描述/),
+    await screen.findByLabelText(/^Description/),
     "Clicking export on the reports page produces no file at all."
   );
 }
@@ -73,6 +103,8 @@ describe("Support page", () => {
       site: { publicOrigin: "https://site.test" },
     });
     vi.mocked(createTicket).mockReset();
+    vi.mocked(createAccountTicket).mockReset();
+    vi.mocked(useOptionalAccount).mockReturnValue(null);
     vi.mocked(useEmailVerification).mockReturnValue(makeVerification());
   });
 
@@ -90,12 +122,12 @@ describe("Support page", () => {
 
     await fillForm(user);
     await user.click(
-      screen.getByRole("button", { name: /验证邮箱后提交/ })
+      screen.getByRole("button", { name: /Verify email to submit/ })
     );
 
     expect(createTicket).not.toHaveBeenCalled();
     expect(
-      await screen.findByText(/请先完成邮箱验证再提交工单/)
+      await screen.findByText(/Verify your email address before submitting a ticket/)
     ).toBeInTheDocument();
   });
 
@@ -123,9 +155,9 @@ describe("Support page", () => {
     );
 
     await fillForm(user);
-    await user.click(screen.getByRole("button", { name: /提交工单/ }));
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
 
-    expect(await screen.findByText("工单已创建")).toBeInTheDocument();
+    expect(await screen.findByText("Ticket created")).toBeInTheDocument();
     expect(screen.getByText("NX-ABC12345")).toBeInTheDocument();
     expect(screen.getByText("access-token-123456789")).toBeInTheDocument();
     expect(createTicket).toHaveBeenCalledTimes(1);
@@ -165,12 +197,12 @@ describe("Support page", () => {
     );
 
     await fillForm(user);
-    await user.click(screen.getByRole("button", { name: /提交工单/ }));
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
 
     expect(
       await screen.findByText("Too many requests. Please wait and try again.")
     ).toBeInTheDocument();
-    expect(screen.queryByText("工单已创建")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ticket created")).not.toBeInTheDocument();
   });
 
   it("prevents duplicate submissions while a request is in flight", async () => {
@@ -194,7 +226,7 @@ describe("Support page", () => {
     );
 
     await fillForm(user);
-    const button = screen.getByRole("button", { name: /提交工单/ });
+    const button = screen.getByRole("button", { name: /Submit ticket/ });
     await user.click(button);
     await user.click(button);
 
@@ -210,11 +242,101 @@ describe("Support page", () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByLabelText(/^邮箱/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/问题分类/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/问题标题/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/详细描述/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /验证邮箱后提交/ })).toBeInTheDocument();
-    expect(screen.getByText("创建新工单")).toBeInTheDocument();
+    expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Category/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Subject/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Description/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Verify email to submit/ })).toBeInTheDocument();
+    expect(screen.getByText("Create a ticket")).toBeInTheDocument();
+  });
+
+  it("lets a signed-in user submit directly without email or verification", async () => {
+    const requestCode = vi.fn(async () => {});
+    vi.mocked(useEmailVerification).mockReturnValue(makeVerification({ requestCode }));
+    vi.mocked(useOptionalAccount).mockReturnValue(signedInAccount());
+    vi.mocked(createAccountTicket).mockResolvedValue({
+      ok: true,
+      reference: "NX-USER1234",
+      accessToken: "account-access-token",
+      ticket: {
+        reference: "NX-USER1234",
+        type: "bug",
+        title: "Export button broken",
+        status: "new",
+        createdAt: "2026-12-16 10:00:00",
+        updatedAt: "2026-12-16 10:00:00",
+        isAnonymous: false,
+      },
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Support />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText(/Signed in as/)).toBeInTheDocument();
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Email address/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Verify email to submit/ })
+    ).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText(/^Category/), "bug");
+    await user.type(screen.getByLabelText(/^Subject/), "Export button broken");
+    await user.type(
+      screen.getByLabelText(/^Description/),
+      "Clicking export on the reports page produces no file at all."
+    );
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
+
+    expect(await screen.findByText("Ticket created")).toBeInTheDocument();
+    expect(screen.getByText("NX-USER1234")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View my ticket/ })).toHaveAttribute(
+      "href",
+      "/account/tickets/NX-USER1234"
+    );
+    expect(createAccountTicket).toHaveBeenCalledWith({
+      type: "bug",
+      title: "Export button broken",
+      description: "Clicking export on the reports page produces no file at all.",
+      name: undefined,
+    });
+    expect(createTicket).not.toHaveBeenCalled();
+    expect(requestCode).not.toHaveBeenCalled();
+  });
+
+  it("tells a signed-in user when their session expired before submitting", async () => {
+    const refresh = vi.fn(async () => null);
+    vi.mocked(useOptionalAccount).mockReturnValue(signedInAccount({ refresh }));
+    vi.mocked(createAccountTicket).mockResolvedValue({
+      ok: false,
+      code: "unauthorized",
+      status: 401,
+      message: "Please sign in to your account.",
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Support />
+      </MemoryRouter>
+    );
+
+    await user.selectOptions(screen.getByLabelText(/^Category/), "bug");
+    await user.type(screen.getByLabelText(/^Subject/), "Export button broken");
+    await user.type(
+      screen.getByLabelText(/^Description/),
+      "Clicking export on the reports page produces no file at all."
+    );
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
+
+    expect(
+      await screen.findByText(/Your session has expired/i)
+    ).toBeInTheDocument();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(createTicket).not.toHaveBeenCalled();
+    expect(screen.queryByText("Ticket created")).not.toBeInTheDocument();
   });
 });

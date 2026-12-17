@@ -78,7 +78,7 @@ describe("Ticket page", () => {
     expect(lookupTicket).toHaveBeenCalledTimes(1);
     expect(lookupTicket).toHaveBeenCalledWith(PAIR.reference, PAIR.accessToken);
     expect(screen.getByText("We are looking into it now.")).toBeInTheDocument();
-    expect(screen.getByText(/客服回复 · Support/)).toBeInTheDocument();
+    expect(screen.getByText(/Support · Support/)).toBeInTheDocument();
   });
 
   it("shows an unknown ticket error and clears the stored pair", async () => {
@@ -100,21 +100,21 @@ describe("Ticket page", () => {
       await screen.findByText(/We could not find a request/)
     ).toBeInTheDocument();
     expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
-    expect(screen.getByLabelText("工单编号")).toBeInTheDocument();
+    expect(screen.getByLabelText("Ticket reference")).toBeInTheDocument();
   });
 
   it("shows an invalid credential error", async () => {
     vi.mocked(lookupTicket).mockResolvedValue({
       ok: false,
       code: "invalid_credentials",
-      message: "工单编号或访问凭证不正确，请检查后重试。",
+      message: "The ticket reference or access code is incorrect. Check both and try again.",
       status: 404,
     });
 
     render(withCredentials());
 
     expect(
-      await screen.findByText("工单编号或访问凭证不正确，请检查后重试。")
+      await screen.findByText("The ticket reference or access code is incorrect. Check both and try again.")
     ).toBeInTheDocument();
   });
 
@@ -130,16 +130,16 @@ describe("Ticket page", () => {
     const user = userEvent.setup();
     render(withCredentials());
 
-    const textarea = await screen.findByPlaceholderText("补充信息或回复客服...");
+    const textarea = await screen.findByPlaceholderText("Add detail or reply to the support team...");
     await user.type(textarea, "Still happening.");
-    await user.click(screen.getByRole("button", { name: /发送回复/ }));
+    await user.click(screen.getByRole("button", { name: /Send reply/ }));
 
     expect(replyToTicket).toHaveBeenCalledWith(
       PAIR.reference,
       PAIR.accessToken,
       "Still happening."
     );
-    expect(await screen.findByText(/回复已发送/)).toBeInTheDocument();
+    expect(await screen.findByText(/Reply sent/)).toBeInTheDocument();
     expect(await screen.findAllByText("Still happening.")).toHaveLength(1);
   });
 
@@ -152,9 +152,9 @@ describe("Ticket page", () => {
     const user = userEvent.setup();
     render(withCredentials());
 
-    const textarea = await screen.findByPlaceholderText("补充信息或回复客服...");
+    const textarea = await screen.findByPlaceholderText("Add detail or reply to the support team...");
     await user.type(textarea, "Duplicate probe");
-    const button = screen.getByRole("button", { name: /发送回复/ });
+    const button = screen.getByRole("button", { name: /Send reply/ });
     await user.click(button);
     await user.click(button);
 
@@ -170,12 +170,12 @@ describe("Ticket page", () => {
 
     render(withCredentials());
 
-    expect(await screen.findByText("已关闭")).toBeInTheDocument();
+    expect(await screen.findByText("Closed")).toBeInTheDocument();
     expect(
-      await screen.findByText(/该工单已关闭，无法继续回复/)
+      await screen.findByText(/This ticket is closed and can no longer be replied to/)
     ).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("补充信息或回复客服...")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /发送回复/ })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Add detail or reply to the support team...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Send reply/ })).not.toBeInTheDocument();
   });
 
   it("clears the saved credential on request", async () => {
@@ -191,11 +191,11 @@ describe("Ticket page", () => {
 
     await screen.findByText("NX-ABC12345");
     await user.click(
-      screen.getByRole("button", { name: /清除本标签页保存的凭证/ })
+      screen.getByRole("button", { name: /Forget the credentials saved in this tab/ })
     );
 
     expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
-    expect(await screen.findByLabelText("工单编号")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Ticket reference")).toBeInTheDocument();
   });
 
   it("renders the lookup form on a mobile viewport", async () => {
@@ -206,9 +206,9 @@ describe("Ticket page", () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByLabelText("工单编号")).toBeInTheDocument();
-    expect(screen.getByLabelText("访问凭证")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /查询工单/ })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /提交一个新工单/ })).toBeInTheDocument();
+    expect(await screen.findByLabelText("Ticket reference")).toBeInTheDocument();
+    expect(screen.getByLabelText("Access code")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Track ticket/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Submit a new ticket/ })).toBeInTheDocument();
   });
 });

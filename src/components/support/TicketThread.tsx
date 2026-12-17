@@ -3,9 +3,9 @@ import type { TicketThreadEntry } from "../../api/feedback";
 import { formatTicketTime } from "../../lib/ticketFormat";
 
 const AUTHOR_LABELS: Record<TicketThreadEntry["author"], string> = {
-  visitor: "你",
-  admin: "客服回复",
-  system: "系统",
+  visitor: "You",
+  admin: "Support",
+  system: "System",
 };
 
 function AuthorIcon({ author }: { author: TicketThreadEntry["author"] }) {
@@ -18,7 +18,7 @@ export default function TicketThread({ entries }: { entries: TicketThreadEntry[]
   if (entries.length === 0) {
     return (
       <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
-        暂无对话记录。
+        No messages yet.
       </p>
     );
   }

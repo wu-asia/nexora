@@ -158,7 +158,7 @@ test("send-code rejects an unsupported provider with the agreed error code", asy
     assert.equal(res.status, 400, `expected 400 for ${email}`);
     const body = await res.json();
     assert.equal(body.error, "EMAIL_DOMAIN_NOT_SUPPORTED", `wrong code for ${email}`);
-    assert.match(body.message, /暂不支持该邮箱服务商/);
+    assert.match(body.message, /not supported yet/);
   }
   assert.equal(sentEmails.length, 0, "the whitelist must run before the provider");
 });
@@ -176,8 +176,8 @@ test("an address whose syntax is already invalid fails the format check first", 
 
   // The same input must still be refused by the domain layer when it reaches
   // it — asserted directly here so the policy module is covered independently.
-  const { isSupportedEmailDomain } = await import("../src/utils/emailDomain.js");
-  assert.equal(isSupportedEmailDomain("a@gmail.com@evil.com"), false);
+  const { isEmailDomainAllowed } = await import("../src/services/emailAllowlist.js");
+  assert.equal(isEmailDomainAllowed("a@gmail.com@evil.com"), false);
 });
 
 test("send-code never consumes quota for a rejected domain", async () => {

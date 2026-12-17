@@ -1,5 +1,6 @@
 import { config } from "../config/index.js";
 import { AppError } from "../utils/errors.js";
+import { clearImpersonationCookie } from "./adminSession.js";
 
 /**
  * Single error exit.
@@ -65,6 +66,15 @@ function handle(err, req, res) {
   if (err instanceof AppError) {
     if (err.retryAfterSeconds) {
       res.set("Retry-After", String(err.retryAfterSeconds));
+    }
+    // An expired/invalid impersonation must drop its cookie centrally so every
+    // route (including GET) cleans up the browser state, not just the end route.
+    if (err.clearImpersonationCookie) {
+      try {
+        res.set("Set-Cookie", clearImpersonationCookie());
+      } catch {
+        /* cookie cleanup must never replace the original error */
+      }
     }
 
     // 4xx are expected traffic; log them at a low volume, without the body.

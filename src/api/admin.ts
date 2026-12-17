@@ -44,15 +44,18 @@ export interface AdminIdentity {
   email: string | null;
   displayName: string | null;
   role: AdminRole;
+  mustChangePassword?: boolean;
   auth?: "session" | "bearer";
 }
 
-export interface AdminPermissions {
-  tickets: string[];
-  users: string[];
-  mail: string[];
-  admins: string[];
-  audit: string[];
+/** Flat, server-computed permission keys (see the Phase 3 catalogue). */
+export type AdminPermissions = string[];
+
+export interface AdminPermissionDefinition {
+  key: string;
+  group: string;
+  description: string;
+  ownerOnly: boolean;
 }
 
 export interface AdminSession {
@@ -71,6 +74,7 @@ export type AdminErrorCode =
   | "csrf_failed"
   | "validation_failed"
   | "invalid_admin"
+  | "invalid_credentials"
   | "invalid_code"
   | "code_already_used"
   | "code_expired"
@@ -81,8 +85,23 @@ export type AdminErrorCode =
   | "email_not_configured"
   | "not_found"
   | "admin_exists"
+  | "domain_exists"
+  | "username_taken"
+  | "username_invalid"
   | "last_owner"
   | "cannot_delete_self"
+  | "owner_protected"
+  | "permission_unknown"
+  | "permission_not_grantable"
+  | "invalid_reauth"
+  | "impersonation_active"
+  | "impersonation_expired"
+  | "impersonation_not_active"
+  | "impersonation_read_only"
+  | "admin_disabled"
+  | "password_change_required"
+  | "invalid_current_password"
+  | "password_reuse"
   | "ticket_closed"
   | "invalid_transition"
   | "email_verification_required"
@@ -102,33 +121,61 @@ export interface AdminFailure {
 export type AdminResult<T> = T | AdminFailure;
 
 const MESSAGES: Partial<Record<AdminErrorCode, string>> = {
-  not_configured: "管理后台尚未配置 API 地址。",
-  network_error: "网络连接失败，请检查网络后重试。",
-  unauthorized: "登录状态已失效，请重新登录。",
-  forbidden: "当前账号没有执行此操作的权限。",
-  csrf_failed: "安全校验失败，请刷新页面后重试。",
-  invalid_admin: "该邮箱不是有效的高级管理员账号。",
-  invalid_code: "登录验证码不正确。",
-  code_already_used: "该验证码已使用，请重新获取。",
-  code_expired: "验证码已过期，请重新获取。",
-  rate_limited: "操作过于频繁，请稍后再试。",
-  email_delivery_failed: "验证码邮件发送失败，请稍后再试。",
-  email_sending_paused: "验证码邮件发送已暂时暂停。",
-  email_not_configured: "邮件服务尚未配置。",
-  not_found: "未找到对应记录。",
-  admin_exists: "该邮箱已经是管理员。",
-  last_owner: "不能移除最后一位 Owner。",
-  ticket_closed: "工单已关闭，请先重新打开。",
-  invalid_transition: "当前状态不支持该操作。",
+  not_configured: "The admin console has no API address configured.",
+  network_error: "Network connection failed. Check your connection and try again.",
+  unauthorized: "Your session has expired. Sign in again.",
+  forbidden: "This account is not allowed to perform that action.",
+  csrf_failed: "Security check failed. Refresh the page and try again.",
+  invalid_admin: "That email address is not an administrator account.",
+  invalid_credentials: "That email address and password do not match an administrator account.",
+  invalid_code: "The sign-in code is incorrect.",
+  code_already_used: "That code has already been used. Request a new one.",
+  code_expired: "That code has expired. Request a new one.",
+  rate_limited: "Too many attempts. Please wait a moment and try again.",
+  email_delivery_failed: "We could not send the sign-in code. Please try again shortly.",
+  email_sending_paused: "Sign-in emails are temporarily paused.",
+  email_not_configured: "Email delivery is not configured.",
+  not_found: "That record could not be found.",
+  admin_exists: "That email address is already an administrator.",
+  domain_exists: "This email domain is already on the allowlist.",
+  last_owner: "The last owner cannot be removed.",
+  owner_protected: "Owner accounts cannot be changed through administrator management.",
+  permission_unknown: "One or more permission keys are not recognised.",
+  permission_not_grantable: "Owner-only permissions cannot be granted to an ordinary Admin.",
+  invalid_reauth: "The password was not correct. Impersonation was not started.",
+  impersonation_active: "An impersonation is already active. End it before starting another.",
+  impersonation_expired: "The impersonation session has ended. Returning to the owner console.",
+  impersonation_not_active: "No impersonation session is active.",
+  impersonation_read_only: "This impersonation session is read-only.",
+  admin_disabled: "This administrator account is suspended.",
+  password_change_required: "You must change your password before using the console.",
+  invalid_current_password: "The current password is not correct.",
+  password_reuse: "Choose a new password that is different from the current one.",
+  ticket_closed: "This ticket is closed. Reopen it first.",
+  invalid_transition: "The ticket's current status does not allow that action.",
+  username_taken: "This username is already taken. Please choose another one.",
+  username_invalid: "Username can only contain English letters, numbers, and underscores.",
 };
 
 function fail(status: number, body: Record<string, unknown> | null): AdminFailure {
+  // A bare 404 (no error code in the body) means the request never reached a
+  // matching route: a stale API build, a wrong base URL, or a proxy rewriting
+  // the path. Saying so is far more useful than passing "Not found" through.
+  if (status === 404 && typeof body?.error !== "string") {
+    return {
+      ok: false,
+      code: "not_found",
+      message:
+        "The admin service did not recognise this request (HTTP 404). The site may be running an older API build — refresh the page, and contact us if it keeps happening.",
+      status,
+    };
+  }
   const raw = typeof body?.error === "string" ? body.error : "unknown";
   const code = raw as AdminErrorCode;
   const message =
     typeof body?.message === "string" && body.message
       ? body.message
-      : MESSAGES[code] || "操作失败，请稍后重试。";
+      : MESSAGES[code] || "Something went wrong. Please try again.";
   const result: AdminFailure = { ok: false, code, message, status };
   if (body?.fields && typeof body.fields === "object") {
     result.fields = body.fields as Record<string, string>;
@@ -200,7 +247,34 @@ export const adminSendCode = (email: string): Promise<AdminResult<AdminCodeResul
 export const adminVerifyCode = (email: string, code: string) =>
   post<AdminSession>("/api/admin/auth/verify-code", { email, code });
 
-export const adminMe = () => get<AdminSession & { permissions: AdminPermissions }>("/api/admin/auth/me");
+/**
+ * Password sign-in. The password travels in the body of a same-origin POST and
+ * is never placed in the URL, in storage or in a log line; success is signalled
+ * the same way as the code flow (HttpOnly cookie + CSRF token in the response).
+ */
+export const adminPasswordLogin = (email: string, password: string) =>
+  post<AdminSession>("/api/admin/auth/password", { email, password });
+
+// The console capabilities are computed server-side and returned only by the
+// console endpoint. `/auth/me` authenticates but omits `permissions`, so using
+// it here made every role see an empty navigation in AdminLayout.
+export const adminMe = () =>
+  get<
+    AdminSession & {
+      permissions: AdminPermissions;
+      actor: AdminIdentity | null;
+      impersonation: ImpersonationState | null;
+    }
+  >("/api/admin/console/me");
+
+/** Auth-only identity check: remains reachable during a forced password change. */
+export const adminAuthMe = () => get<{ ok: true; admin: AdminIdentity }>("/api/admin/auth/me");
+
+export const adminChangePassword = (currentPassword: string, newPassword: string) =>
+  post<{ ok: true; admin: AdminIdentity; sessionsRevoked: number }>(
+    "/api/admin/auth/change-password",
+    { currentPassword, newPassword }
+  );
 
 export const adminLogout = () => post("/api/admin/auth/logout");
 
@@ -231,6 +305,10 @@ export interface TicketSummary {
   updated_at: string;
   isAnonymous: boolean;
   adminUnread: boolean;
+  userId?: number | null;
+  isRegisteredUser?: boolean;
+  /** Registered account display name (username/handle), when available. */
+  userDisplayName?: string | null;
 }
 
 export interface TicketThreadEntry {
@@ -251,6 +329,9 @@ export interface TicketDetail {
   submitterName: string | null;
   contactEmail: string | null;
   isAnonymous: boolean;
+  userId?: number | null;
+  isRegisteredUser?: boolean;
+  userDisplayName?: string | null;
   createdAt: string;
   updatedAt: string;
   closedAt: string | null;
@@ -270,21 +351,103 @@ export interface MailOverview {
 export interface AdminAccount {
   id: number;
   email: string | null;
+  /** Human-readable handle; older accounts use their email address. */
+  username?: string | null;
   displayName: string | null;
   role: AdminRole;
   disabled: boolean;
+  mustChangePassword?: boolean;
+  deleted?: boolean;
+  deletedAt?: string | null;
   createdAt: string;
+  updatedAt?: string;
   lastLoginAt: string | null;
+  passwordUpdatedAt?: string | null;
+  activeSessions?: number;
 }
+
+export interface AdminIdentitySnapshot {
+  id: number | null;
+  username: string | null;
+  displayName: string | null;
+  email: string | null;
+  role: AdminRole | null;
+}
+
+export type AuditOutcome = "success" | "failure" | "revoked";
 
 export interface AuditEntry {
   id: number;
   actor: string;
+  actorId: number | null;
+  actorSnapshot: AdminIdentitySnapshot | null;
+  targetSnapshot: AdminIdentitySnapshot | null;
   action: string;
   targetType: string | null;
   targetId: string | null;
+  outcome: AuditOutcome;
+  detail: unknown;
+  changeSummary: unknown;
+  at: string;
+}
+
+export type LoginEvent =
+  | "login_success"
+  | "login_failure"
+  | "logout"
+  | "session_revoked"
+  | "password_changed"
+  | "password_reset"
+  | "account_suspended"
+  | "account_restored";
+
+export interface LoginHistoryEntry {
+  id: number;
+  adminId: number | null;
+  admin: AdminIdentitySnapshot;
+  event: LoginEvent;
+  method: "password" | "email_code" | "session" | "system" | null;
+  result: AuditOutcome;
+  reason: string | null;
+  emailAttempt: string | null;
+  sessionId: string | null;
+  ipHash: string | null;
+  userAgent: string | null;
   detail: unknown;
   at: string;
+}
+
+export interface PagedResult<T> {
+  ok: true;
+  total: number;
+  limit: number;
+  offset: number;
+  scope: "all" | "self";
+  entries: T[];
+}
+
+export interface AdminSessionEntry {
+  id: string;
+  adminId: number;
+  admin: AdminIdentitySnapshot;
+  status: "active" | "revoked" | "expired";
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  maxExpiresAt: string;
+  revokedAt: string | null;
+  ipHash: string | null;
+  userAgent: string | null;
+}
+
+export interface AdminSessionResult {
+  ok: true;
+  total: number;
+  limit: number;
+  offset: number;
+  status: "active" | "revoked" | "expired" | "all";
+  scope: "all" | "self";
+  sessions: AdminSessionEntry[];
 }
 
 export const adminDashboard = () => get<DashboardData>("/api/admin/console/dashboard");
@@ -303,12 +466,65 @@ export const adminUsers = (query = "") =>
   );
 export const adminUserHistory = (email: string) =>
   get<{ ok: true; tickets: TicketSummary[] }>(`/api/admin/console/users/${encodeURIComponent(email)}/history`);
-export const adminAdmins = () => get<{ ok: true; admins: AdminAccount[] }>("/api/admin/console/admins");
-export const adminAddAdmin = (body: { email: string; displayName?: string; role: AdminRole }) =>
-  post("/api/admin/console/admins", body);
+export const adminAdmins = (query = "") =>
+  get<{ ok: true; admins: AdminAccount[] }>(`/api/admin/console/admins${query}`);
+export const adminAdmin = (id: number) =>
+  get<{ ok: true; admin: AdminAccount }>(`/api/admin/console/admins/${id}`);
+
+export interface AdminPermissionOverview {
+  ok: true;
+  adminId: number;
+  /** Explicitly stored grants. */
+  permissions: string[];
+  /** Grants after applying owner rules and ticket permission implications. */
+  effective: string[];
+  definitions: AdminPermissionDefinition[];
+}
+
+export interface AdminPermissionChange extends AdminPermissionOverview {
+  before: string[];
+  after: string[];
+  granted: string[];
+  revoked: string[];
+}
+
+/** Owner-only: read one ordinary Admin's grants and the full catalogue. */
+export const adminAdminPermissions = (id: number) =>
+  get<AdminPermissionOverview>(`/api/admin/console/admins/${id}/permissions`);
+
+/** Owner-only: atomically replace an ordinary Admin's explicit grants. */
+export const adminSetAdminPermissions = (id: number, permissions: string[]) =>
+  put<AdminPermissionChange>(`/api/admin/console/admins/${id}/permissions`, { permissions });
+export const adminAddAdmin = (body: {
+  email: string;
+  username?: string;
+  displayName?: string;
+  password: string;
+  role?: "admin";
+}) =>
+  post<{ ok: true; admin: AdminAccount; initialPassword: string }>(
+    "/api/admin/console/admins",
+    body
+  );
+export const adminResetAdminPassword = (id: number, password: string) =>
+  post<{ ok: true; admin: AdminAccount; temporaryPassword: string; sessionsRevoked: number }>(
+    `/api/admin/console/admins/${id}/password`,
+    { password }
+  );
+export const adminSetAdminDisabled = (id: number, disabled: boolean) =>
+  patch<{ ok: true; admin: AdminAccount }>(`/api/admin/console/admins/${id}/status`, {
+    disabled,
+  });
+export const adminRevokeAdminSessions = (id: number) =>
+  post<{ ok: true; sessionsRevoked: number }>(
+    `/api/admin/console/admins/${id}/sessions/revoke`
+  );
 export const adminChangeRole = (id: number, role: AdminRole) =>
   patch(`/api/admin/console/admins/${id}/role`, { role });
-export const adminDeleteAdmin = (id: number) => del(`/api/admin/console/admins/${id}`);
+export const adminDeleteAdmin = (id: number) =>
+  del<{ ok: true; removed: boolean; softDeleted?: boolean; id?: number; sessionsRevoked?: number }>(
+    `/api/admin/console/admins/${id}`
+  );
 export const adminMail = () => get<MailOverview>("/api/admin/console/mail");
 export const adminUpdatePolicy = (body: Record<string, number>) =>
   patch("/api/admin/console/mail/policy", body);
@@ -317,4 +533,94 @@ export const adminSetOverride = (body: { email: string; dailyLimit: number | nul
 export const adminDeleteOverride = (email: string) =>
   del(`/api/admin/console/mail/overrides/${encodeURIComponent(email)}`);
 export const adminAudit = (query = "") =>
-  get<{ ok: true; entries: AuditEntry[] }>(`/api/admin/console/audit${query}`);
+  get<PagedResult<AuditEntry>>(`/api/admin/console/audit${query}`);
+
+/** Every Admin may read their own login history; Owner may filter by adminId. */
+export const adminLoginHistory = (query = "") =>
+  get<PagedResult<LoginHistoryEntry>>(`/api/admin/console/login-history${query}`);
+
+/** Self-scoped for ordinary Admin, all-session visibility for Owner. */
+export const adminSessions = (query = "") =>
+  get<AdminSessionResult>(`/api/admin/console/sessions${query}`);
+
+export const adminRevokeSession = (id: string) =>
+  post<{ ok: true; revoked: boolean; session: AdminSessionEntry }>(
+    `/api/admin/console/sessions/${encodeURIComponent(id)}/revoke`
+  );
+
+/** Readable impersonation metadata returned by the server. Never contains tokens. */
+export interface ImpersonationState {
+  id: number;
+  ownerAdminId: number;
+  targetAdminId: number;
+  owner: AdminIdentitySnapshot;
+  target: AdminIdentitySnapshot;
+  reason: string;
+  readOnly: boolean;
+  startedAt: string;
+  expiresAt: string;
+  endedAt: string | null;
+  endReason: string | null;
+  voluntaryEnd: boolean;
+  status: "active" | "expired" | "ended";
+}
+
+export interface ImpersonationStartResult {
+  ok: true;
+  impersonation: ImpersonationState;
+  admin: AdminIdentity;
+  /**
+   * The browser's existing CSRF token remains valid; the impersonation digest
+   * is derived from the Owner session. No new secret is issued here.
+   */
+  expiresInSeconds: number;
+}
+
+export interface ImpersonationEndResult {
+  ok: true;
+  ended: boolean;
+  impersonation: ImpersonationState;
+}
+
+export interface ImpersonationHistoryResult {
+  ok: true;
+  total: number;
+  limit: number;
+  offset: number;
+  entries: ImpersonationState[];
+}
+
+/** Owner-only: re-authenticate with the current password, then impersonate an Admin. */
+export const adminStartImpersonation = (
+  id: number,
+  body: { password: string; reason: string; readOnly?: boolean }
+) =>
+  post<ImpersonationStartResult>(
+    `/api/admin/console/admins/${id}/impersonate`,
+    body
+  );
+
+/** Ends the active impersonation using the server-side session context. */
+export const adminEndImpersonation = () =>
+  post<ImpersonationEndResult>("/api/admin/console/impersonation/end");
+
+/** Owner-only impersonation history with optional owner/target filters. */
+export const adminImpersonations = (query = "") =>
+  get<ImpersonationHistoryResult>(`/api/admin/console/impersonations${query}`);
+
+export interface EmailDomainEntry {
+  domain: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const adminEmailDomains = () =>
+  get<{ ok: true; domains: EmailDomainEntry[] }>("/api/admin/console/email-domains");
+
+export const adminAddEmailDomain = (domain: string) =>
+  post<{ ok: true; domain: EmailDomainEntry }>("/api/admin/console/email-domains", { domain });
+
+export const adminDeleteEmailDomain = (domain: string) =>
+  del<{ ok: true; removed: boolean; domain: string }>(
+    `/api/admin/console/email-domains/${encodeURIComponent(domain)}`
+  );

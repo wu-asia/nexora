@@ -8,9 +8,7 @@
  * every failure mode here is something the UI must display, not an exception.
  */
 
-import { SITE_CONFIG } from "../config/site";
-
-const API_BASE = SITE_CONFIG.apiBaseUrl;
+import { getApiBaseUrl } from "../config/site";
 
 /**
  * Stable error codes the backend can return from the two endpoints.
@@ -27,6 +25,7 @@ export type EmailErrorCode =
   | "code_already_used"
   | "code_invalidated"
   | "unsupported_media_type"
+  | "not_found"
   | "network_error"
   | "unknown";
 
@@ -67,7 +66,7 @@ export type VerifyCodeResult = VerifyCodeSuccess | EmailApiFailure;
 
 /** The message shown when the provider is not on the whitelist. */
 export const DOMAIN_NOT_SUPPORTED_MESSAGE =
-  "暂不支持该邮箱服务商，请使用 Gmail、Outlook、QQ 邮箱、网易邮箱等主流邮箱地址。";
+  "This email provider is not supported yet. Please use a mainstream provider such as Gmail, Outlook, QQ Mail, or NetEase Mail.";
 
 /**
  * Maps a backend error code to the copy shown in the form.
@@ -81,27 +80,27 @@ function messageFor(code: EmailErrorCode, fallback?: string): string {
     case "EMAIL_DOMAIN_NOT_SUPPORTED":
       return DOMAIN_NOT_SUPPORTED_MESSAGE;
     case "validation_failed":
-      return fallback || "请输入有效的邮箱地址。";
+      return fallback || "Enter a valid email address.";
     case "rate_limited":
-      return fallback || "请求过于频繁，请稍后再试。";
+      return fallback || "Too many requests. Please wait a moment and try again.";
     case "email_delivery_failed":
-      return "验证码邮件发送失败，请稍后重试。";
+      return "We could not send the verification email. Please try again shortly.";
     case "email_not_configured":
-      return "邮箱验证功能暂时不可用，请稍后再试。";
+      return "Email verification is temporarily unavailable. Please try again later.";
     case "invalid_code":
-      return "验证码不正确，请检查后重试。";
+      return "That verification code is incorrect. Check it and try again.";
     case "code_expired":
-      return "验证码已过期，请重新获取。";
+      return "That verification code has expired. Request a new one.";
     case "code_already_used":
-      return "该验证码已被使用，请重新获取。";
+      return "That verification code has already been used. Request a new one.";
     case "code_invalidated":
-      return "错误次数过多，该验证码已失效，请重新获取。";
+      return "Too many incorrect attempts, so this code was cancelled. Request a new one.";
     case "unsupported_media_type":
-      return "请求格式有误，请刷新页面后重试。";
+      return "The request was malformed. Refresh the page and try again.";
     case "network_error":
-      return "网络连接失败，请检查网络后重试。";
+      return "Network connection failed. Check your connection and try again.";
     default:
-      return fallback || "操作失败，请稍后重试。";
+      return fallback || "Something went wrong. Please try again.";
   }
 }
 
@@ -115,6 +114,19 @@ async function readJson(res: Response): Promise<Record<string, unknown> | null> 
 }
 
 function toFailure(status: number, body: Record<string, unknown> | null): EmailApiFailure {
+  // A 404 with no JSON error body means the request matched no route at all:
+  // a stale API build or a wrong base URL. Reporting that honestly is what
+  // stops the UI from surfacing a bare "Not found" with no explanation. A 404
+  // that DOES carry an error code is a real API answer and is handled below.
+  if (status === 404 && typeof body?.error !== "string") {
+    return {
+      ok: false,
+      code: "not_found",
+      message:
+        "The email verification endpoint was not found (HTTP 404). The site may be running an older API build — refresh the page, and contact us if it keeps happening.",
+      status,
+    };
+  }
   const rawCode = typeof body?.error === "string" ? body.error : "unknown";
   const code = rawCode as EmailErrorCode;
   const serverMessage = typeof body?.message === "string" ? body.message : undefined;
@@ -147,6 +159,9 @@ const TIMEOUT_MS = 60_000;
  * @param email address typed by the visitor
  */
 export async function sendVerificationCode(email: string): Promise<SendCodeResult> {
+  // Read at call time, not at import: the value is injected at build time and
+  // tests (and a rebuilt bundle) must see the current one.
+  const API_BASE = getApiBaseUrl();
   if (!API_BASE) {
     return {
       ok: false,
@@ -191,6 +206,7 @@ export async function verifyEmailCode(
   email: string,
   code: string
 ): Promise<VerifyCodeResult> {
+  const API_BASE = getApiBaseUrl();
   if (!API_BASE) {
     return {
       ok: false,

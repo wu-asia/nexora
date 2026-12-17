@@ -1,4 +1,27 @@
 /**
+ * Production API base for the published site. The Pages build has no
+ * dashboard-provided VITE_API_BASE_URL by default, so a production build must
+ * not silently fall back to a static-only site. A build-time override
+ * (VITE_API_BASE_URL) still takes precedence.
+ */
+const PRODUCTION_API_BASE_URL = "https://alexmike.lxi.be";
+
+function normalizeApiBase(value: string | undefined): string {
+  return (value ?? "").trim().replace(/\/+$/, "");
+}
+
+/**
+ * Reads the API base at call time rather than at module load.
+ * This keeps the support pages testable with a stubbed environment and avoids
+ * a stale empty base when the build variable changes between renders.
+ */
+export function getApiBaseUrl(): string {
+  const configured = normalizeApiBase(import.meta.env.VITE_API_BASE_URL);
+  if (configured) return configured;
+  return import.meta.env.PROD ? PRODUCTION_API_BASE_URL : "";
+}
+
+/**
  * Nexora site configuration.
  * Update the values below with your real domain, email, and social links.
  */
@@ -18,7 +41,7 @@ export const SITE_CONFIG = {
    * falls back to its previous behaviour (validate, then ask the visitor
    * to email directly) so the site keeps working without a backend.
    */
-  apiBaseUrl: (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, ""),
+  apiBaseUrl: getApiBaseUrl(),
   // ↓ Optional: change or remove these
   social: {
     github: "",
@@ -27,15 +50,6 @@ export const SITE_CONFIG = {
     instagram: "https://instagram.com/nexoranta",
   },
 };
-
-/**
- * Reads the API base at call time rather than at module load.
- * This keeps the support pages testable with a stubbed environment and avoids
- * a stale empty base when the build variable changes between renders.
- */
-export function getApiBaseUrl(): string {
-  return (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
-}
 
 export type ServiceId =
   | "it-consulting"

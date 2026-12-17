@@ -20,6 +20,70 @@ const MIGRATIONS = [
   { version: 2, file: "002_feedback.sql", name: "feedback & support centre" },
   { version: 3, file: "003_email_verification.sql", name: "email verification" },
   { version: 4, file: "004_admin_console.sql", name: "admin console foundation" },
+  {
+    version: 5,
+    file: "005_username_unique.sql",
+    name: "case-insensitive username uniqueness",
+    /**
+     * Read-only guard. A database that already holds two usernames differing
+     * only by case would make the unique index fail with a raw SQLite error at
+     * boot. Reporting the conflicting accounts is far more useful than that,
+     * and nothing is renamed, merged or deleted here — the operator decides.
+     */
+    precheck(database) {
+      const conflicts = database
+        .prepare(
+          `SELECT lower(username) AS folded,
+                  group_concat(id) AS ids,
+                  group_concat(username, ' | ') AS names
+             FROM administrators
+            GROUP BY lower(username)
+           HAVING count(*) > 1`
+        )
+        .all();
+
+      if (conflicts.length > 0) {
+        const detail = conflicts
+          .map((row) => `usernames [${row.names}] (ids ${row.ids})`)
+          .join("; ");
+        throw new Error(
+          `Migration 005 cannot run: ${conflicts.length} username group(s) differ only by case: ` +
+            `${detail}. Resolve these accounts manually (rename or merge) and restart. ` +
+            `No data was modified.`
+        );
+      }
+    },
+  },
+  {
+    version: 6,
+    file: "006_user_accounts.sql",
+    name: "registered user accounts",
+  },
+  {
+    version: 7,
+    file: "007_email_domain_allowlist.sql",
+    name: "email domain allowlist",
+  },
+  {
+    version: 8,
+    file: "008_admin_lifecycle.sql",
+    name: "administrator account lifecycle",
+  },
+  {
+    version: 9,
+    file: "009_admin_permissions.sql",
+    name: "fine-grained administrator permissions",
+  },
+  {
+    version: 10,
+    file: "010_admin_audit_sessions.sql",
+    name: "admin login history, audit snapshots and session indexes",
+  },
+  {
+    version: 11,
+    file: "011_admin_impersonation.sql",
+    name: "secure admin impersonation sessions and audit context",
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -38,6 +102,12 @@ function applyMigrations(database) {
 
   for (const migration of MIGRATIONS) {
     if (migration.version <= current) continue;
+
+    // Refuse before touching anything when the data cannot satisfy the new
+    // constraint; the error text names the offending rows.
+    if (typeof migration.precheck === "function") {
+      migration.precheck(database);
+    }
 
     const filePath = path.join(MIGRATIONS_DIR, migration.file);
     if (!fs.existsSync(filePath)) {
@@ -125,8 +195,13 @@ export function inspectSchema() {
   const expected = [
     "administrators",
     "admin_audit_log",
+    "admin_impersonations",
     "admin_login_codes",
+    "admin_login_history",
+    "admin_permissions",
+    "admin_permission_grants",
     "admin_sessions",
+    "email_domain_allowlist",
     "email_policy",
     "email_policy_overrides",
     "email_send_log",
@@ -134,6 +209,11 @@ export function inspectSchema() {
     "feedback",
     "feedback_events",
     "feedback_replies",
+    "user_email_codes",
+    "user_email_send_log",
+    "user_events",
+    "user_sessions",
+    "users",
   ];
 
   const tables = database

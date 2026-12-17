@@ -46,7 +46,8 @@ nexora/
 │   │   │   ├── ServicesOverview.tsx
 │   │   │   ├── TechAdvantages.tsx
 │   │   │   ├── Process.tsx
-│   │   │   └── ContactCTA.tsx
+│   │   │   ├── ContactCTA.tsx
+│   │   │   └── SupportCTA.tsx
 │   │   ├── Navbar.tsx       # Sticky responsive navigation
 │   │   ├── Footer.tsx       # Site footer
 │   │   ├── SEO.tsx          # Per-page meta tag updater
@@ -59,6 +60,7 @@ nexora/
 │   │       └── TicketThread.tsx
 │   ├── api/
 │   │   ├── auth.ts          # Email verification API client + error mapping
+│   │   ├── admin.ts         # Admin auth, console and password API client
 │   │   └── feedback.ts      # Ticket create/lookup/reply API client
 │   ├── config/
 │   │   └── site.ts          # ← EDIT: brand info, email, domain, services
@@ -184,6 +186,7 @@ restriction. Administrators can reopen explicitly from the console.
 | `GET/PATCH` | `/api/admin/messages` | Bearer (optional) | Legacy contact-message admin API |
 | `POST` | `/api/admin/auth/send-code` | whitelisted email | Email a one-time admin login code |
 | `POST` | `/api/admin/auth/verify-code` | code | Create an HttpOnly session, return CSRF token |
+| `POST` | `/api/admin/auth/password` | whitelisted email + password | Sign in with an account password, create an HttpOnly session and return CSRF token |
 | `GET` | `/api/admin/auth/me` | session | Restore console state |
 | `POST` | `/api/admin/auth/logout` | session + CSRF | Revoke the session |
 | `GET` | `/api/admin/console/*` | session | Dashboard, tickets, users, mail, admins, audit |
@@ -195,7 +198,7 @@ All console writes require a CSRF header; role checks are enforced server-side.
 
 | Path | Purpose |
 |---|---|
-| `/admin/login` | Email + one-time code login |
+| `/admin/login` | Email + one-time code, or email + password |
 | `/admin` | Dashboard: ticket counts, mail stats, recent activity |
 | `/admin/tickets` | Ticket search/filter, detail, public replies, internal notes, status |
 | `/admin/users` | Contact email, ticket counts and history |
@@ -203,10 +206,51 @@ All console writes require a CSRF header; role checks are enforced server-side.
 | `/admin/admins` | Administrator whitelist and roles (Owner only) |
 | `/admin/audit` | Privileged-action log (Owner only) |
 
-The first owner is seeded from `ADMIN_OWNER_EMAIL` on boot; the configured
-address receives a per-address sending exception (no daily cap or cooldown),
-while the IP limiter and global switch still apply. Add further administrators
-from `/admin/admins`. The visitor `emailProofToken` cannot open an admin session.
+Owners are **not** seeded at boot and are never promoted automatically. Run the
+explicit one-time bootstrap (refuses if an Owner already exists unless the
+explicit recovery confirmation is supplied):
+
+```bash
+cd backend
+npm run admin:bootstrap-owner -- owner@example.com
+```
+
+The command stores only a scrypt hash and records `owner_bootstrapped` in the
+audit log. After that, manage ordinary Admins from `/admin/admins`: create
+with an initial password (shown once, must be changed at first sign-in), reset
+the password (sessions revoked, forced change re-armed), suspend/restore,
+revoke sessions or soft-delete while preserving audit and ticket history.
+Owner accounts are protected from those lifecycle actions. The visitor
+`emailProofToken` cannot open an admin session.
+
+### Password sign-in (optional, per account)
+
+The emailed code is the default path and keeps working unchanged. An operator
+can additionally give one allow-listed address a password:
+
+```bash
+cd backend
+npm run admin:password -- agent@example.com --username agent
+```
+
+This creates new accounts as ordinary admins only (never Owner) and resets the
+password of an existing account while revoking all of that account's sessions.
+
+The command prompts with echo disabled, or reads `NEXORA_ADMIN_PASSWORD` when
+stdin is not a terminal. `NEXORA_ADMIN_PASSWORD` is consumed only by this
+one-off CLI initialization script; it is not a server runtime variable and is
+deliberately not listed in `backend/.env.example`. It upserts the administrator
+row if the address is not on the allow-list yet, stores only a scrypt hash
+(`scrypt$N$r$p$salt$key`), and never prints, logs or prints back the password.
+Accounts without a password keep the `random$...` placeholder that no password
+can satisfy.
+
+Rules: the password is hashed exactly as typed (no trim, no case folding),
+must be 10–200 printable ASCII characters, and is compared in constant time.
+Every failed attempt — unknown address, disabled account, no password set,
+wrong password — returns the same `401 invalid_credentials`, and the password
+route shares the code route's IP and per-account rate limits. Audit rows record
+the method only, never the password.
 
 ## Testing
 
@@ -218,11 +262,12 @@ npm run build                      # production frontend build
 npx tsc --noEmit -p tsconfig.app.json
 ```
 
-Latest run on this branch: **267 backend tests, 267 pass** and **33 frontend
-tests, 33 pass**. Verification-code and admin login tests stub the Resend
-endpoint, so no real email is sent by either suite. Frontend tests exercise the
-API clients, tab-scoped credential storage, both support pages, the admin login
-and ticket console, duplicate-submit guards, closed-ticket restrictions, mobile
+Latest run on this branch: **403 backend tests, 403 pass** and **60 frontend
+tests, 60 pass**. Verification-code and admin login tests stub the Resend
+endpoint, so no real email is sent by either suite; password sign-in sends no
+email at all. Frontend tests exercise the API clients, tab-scoped credential
+storage, both support pages, the admin login (code and password methods) and
+ticket console, duplicate-submit guards, closed-ticket restrictions, mobile
 viewport rendering and refresh recovery.
 
 ## Database
@@ -236,6 +281,13 @@ tracked by SQLite `PRAGMA user_version`:
 | 2 | `002_feedback.sql` | Administrators, sessions, audit log, tickets, replies, events |
 | 3 | `003_email_verification.sql` | Verification codes (hash only), send ledger |
 | 4 | `004_admin_console.sql` | Admin email identities, CSRF/revocation columns, login codes, email policy |
+| 5 | `005_username_unique.sql` | Case-insensitive unique index on administrator usernames (`COLLATE NOCASE`) |
+| 6 | `006_user_accounts.sql` | Registered user accounts, sessions, email codes and send ledger; ticket ownership |
+| 7 | `007_email_domain_allowlist.sql` | Database-backed registration email-domain allowlist |
+| 8 | `008_admin_lifecycle.sql` | Forced password change, password timestamps and soft delete for administrators |
+| 9 | `009_admin_permissions.sql` | Fine-grained permission catalogue and per-Admin grants |
+| 10 | `010_admin_audit_sessions.sql` | Audit identity snapshots, login history and session indexes |
+| 11 | `011_admin_impersonation.sql` | Owner impersonation sessions, audit context and impersonation capability |
 
 Run `npm --prefix backend run db:init` to create/upgrade the database and
 `npm --prefix backend run db:check` to verify structure. Database files are
@@ -244,13 +296,15 @@ gitignored; never commit them.
 ## Deployment preparation
 
 1. Configure `backend/.env` from `.env.example` with real secrets, `DB_PATH`,
-   `ALLOWED_ORIGINS`, `PUBLIC_ORIGIN`, `ADMIN_OWNER_EMAIL`, and the two
-   optional Resend values. Set `ADMIN_COOKIE_SAMESITE=None` and
-   `ADMIN_COOKIE_SECURE=true` when the SPA and API are on different sites.
+   `ALLOWED_ORIGINS`, `PUBLIC_ORIGIN`, and the two optional Resend values. Set
+   `ADMIN_COOKIE_SAMESITE=None` and `ADMIN_COOKIE_SECURE=true` when the SPA and
+   API are on different sites.
 2. Install backend dependencies with `npm ci` (the lock file is committed) and
-   run `npm run db:init`. This seeds the owner account and its sending exception.
-3. Start the API, publish its HTTPS port, then set `VITE_API_BASE_URL` to that
-   URL and rebuild the frontend.
+   run `npm run db:init`. Then create the first Owner explicitly with
+   `npm run admin:bootstrap-owner -- <owner-email>` (never automatic).
+3. Run the API. Production front-end builds default to the published API
+   `https://alexmike.lxi.be`; override with `VITE_API_BASE_URL` at build time
+   if the API host changes, then rebuild with `npm run build`.
 4. Deploy `dist/` to Cloudflare Pages. `public/_redirects` keeps SPA routes
    working. Sign in at `/admin/login` to verify the cookie/CSRF configuration.
 
@@ -262,8 +316,9 @@ Do not put `.env`, database files, tokens or private keys under version control.
 - Make `emailProofToken` single-use; it is currently a replayable stateless HMAC.
 - `emailProofToken` replay protection for the console is out of scope: the
   admin session uses independent one-time login codes and is not affected.
-- The seeded owner sending exception keeps the IP limiter and global switch;
-  confirm this is the intended abuse trade-off before go-live.
+- Existing per-address sending overrides (created by earlier deployments) keep
+  the IP limiter and global switch; confirm this is the intended abuse
+  trade-off before go-live. New deployments start without an automatic override.
 - The current Resend key is send-only; it cannot query domains or message status.
 
 ## Deploy to Cloudflare Pages
