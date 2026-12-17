@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  UserRound,
 } from "lucide-react";
 import SEO from "../components/SEO";
 import EmailVerificationCard from "../components/support/EmailVerificationCard";
@@ -22,6 +23,8 @@ import {
   type FeedbackType,
   type FeedbackTypeOption,
 } from "../api/feedback";
+import { createAccountTicket } from "../api/account";
+import { useOptionalAccount } from "../context/AccountContext";
 import { useEmailVerification } from "../hooks/useEmailVerification";
 import { getApiBaseUrl, SITE_CONFIG } from "../config/site";
 import { saveTicketCredentials } from "../lib/ticketCredentials";
@@ -39,8 +42,10 @@ type SubmitStatus = "idle" | "submitting" | "success" | "error";
 
 interface CreatedTicket {
   reference: string;
-  accessToken: string;
+  accessToken?: string;
   title: string;
+  /** True when created from a signed-in account session (no email proof). */
+  accountOwned: boolean;
 }
 
 const DEFAULT_TYPES: FeedbackTypeOption[] = [
@@ -71,6 +76,9 @@ const EMPTY_FORM = {
 export default function Support() {
   useScrollReveal();
 
+  const account = useOptionalAccount();
+  const accountUser = account?.status === "authenticated" ? account.user : null;
+  const signedIn = accountUser !== null;
   const apiConfigured = Boolean(getApiBaseUrl());
 
   const [formData, setFormData] = useState(EMPTY_FORM);
@@ -135,11 +143,13 @@ export default function Support() {
 
   const validate = (): boolean => {
     const next: FormErrors = {};
-    const email = formData.email.trim();
-    if (!email) {
-      next.email = "Enter your email address.";
-    } else if (!EMAIL_RE.test(email) || email.length > 254) {
-      next.email = "Enter a valid email address.";
+    if (!signedIn) {
+      const email = formData.email.trim();
+      if (!email) {
+        next.email = "Enter your email address.";
+      } else if (!EMAIL_RE.test(email) || email.length > 254) {
+        next.email = "Enter a valid email address.";
+      }
     }
 
     const name = formData.name.trim();
@@ -182,6 +192,62 @@ export default function Support() {
       return;
     }
 
+    // Signed-in accounts are already verified and submit through the account
+    // API: the session is the identity, so no email field or email proof is
+    // involved. Ownership is enforced server-side on the session user id.
+    if (signedIn) {
+      if (!validate()) return;
+
+      setErrors({});
+      setSubmitError("");
+      setNeedsVerification(false);
+      submittingRef.current = true;
+      setStatus("submitting");
+
+      try {
+        const result = await createAccountTicket({
+          type: formData.type as FeedbackType,
+          title: formData.title.trim(),
+          description: formData.description.trim(),
+          name: formData.name.trim() || undefined,
+        });
+
+        if (result.ok) {
+          setCreated({
+            reference: result.reference,
+            title: result.ticket.title || formData.title.trim(),
+            accountOwned: true,
+          });
+          setStatus("success");
+          setFormData(EMPTY_FORM);
+          setHoneypot("");
+          return;
+        }
+
+        if (result.fields) {
+          const fields: FormErrors = {};
+          if (result.fields.type) fields.type = result.fields.type;
+          if (result.fields.title) fields.title = result.fields.title;
+          if (result.fields.description) fields.description = result.fields.description;
+          if (result.fields.name) fields.name = result.fields.name;
+          setErrors(fields);
+        }
+
+        if (result.code === "unauthorized") {
+          setSubmitError("Your session has expired. Please sign in again or submit as a guest.");
+          await account?.refresh();
+        } else if (result.code === "validation_failed" && result.fields) {
+          setSubmitError("Check the fields highlighted in the form.");
+        } else {
+          setSubmitError(result.message);
+        }
+        setStatus("error");
+        return;
+      } finally {
+        submittingRef.current = false;
+      }
+    }
+
     // UI state is never the final authority: the server re-checks the proof.
     // This gate only prevents an obvious submission before the step is done.
     if (!emailProofReady) {
@@ -221,6 +287,7 @@ export default function Support() {
           reference: result.reference,
           accessToken: result.accessToken,
           title: result.ticket?.title ?? formData.title.trim(),
+          accountOwned: false,
         });
         setStatus("success");
         setFormData(EMPTY_FORM);
@@ -261,7 +328,7 @@ export default function Support() {
   };
 
   const copyAccessCode = async () => {
-    if (!created) return;
+    if (!created?.accessToken) return;
     try {
       await navigator.clipboard.writeText(created.accessToken);
       setCopied(true);
@@ -339,9 +406,19 @@ export default function Support() {
                     Before you submit
                   </h2>
                   <ul className="mt-4 space-y-3 text-sm leading-relaxed text-slate-600">
-                    <li>· Use a mailbox that can receive the code, so we can confirm the request is yours.</li>
-                    <li>· Include the steps to reproduce, the exact error, and when it happened.</li>
-                    <li>· Keep the ticket reference and access code — a lookup needs both.</li>
+                    {signedIn ? (
+                      <>
+                        <li>· You are signed in — your account email is already verified, so no extra code is needed.</li>
+                        <li>· Include the steps to reproduce, the exact error, and when it happened.</li>
+                        <li>· Every ticket you submit here is listed under My tickets.</li>
+                      </>
+                    ) : (
+                      <>
+                        <li>· Use a mailbox that can receive the code, so we can confirm the request is yours.</li>
+                        <li>· Include the steps to reproduce, the exact error, and when it happened.</li>
+                        <li>· Keep the ticket reference and access code — a lookup needs both.</li>
+                      </>
+                    )}
                   </ul>
                 </div>
 
@@ -355,6 +432,35 @@ export default function Support() {
                     to read the replies. You can also email {SITE_CONFIG.contactEmails[0]} directly.
                   </p>
                 </div>
+
+                {signedIn ? (
+                  <div className="flex items-start gap-3 rounded-xl border border-brand-100 bg-brand-50/50 p-5 text-xs leading-relaxed text-slate-600">
+                    <UserRound className="mt-0.5 h-4 w-4 flex-shrink-0 text-brand-500" />
+                    <p>
+                      This ticket will be linked to {accountUser?.email}.{" "}
+                      <Link to="/account/tickets" className="mx-1 font-semibold text-brand-600 hover:underline">
+                        My tickets
+                      </Link>{" "}
+                      shows every ticket on your account.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-3 rounded-xl border border-brand-100 bg-brand-50/50 p-5 text-xs leading-relaxed text-slate-600">
+                    <UserRound className="mt-0.5 h-4 w-4 flex-shrink-0 text-brand-500" />
+                    <p>
+                      Submitting as a guest works without an account. Prefer to keep
+                      every ticket together?{" "}
+                      <Link to="/register" className="mx-1 font-semibold text-brand-600 hover:underline">
+                        Create an account
+                      </Link>{" "}
+                      or{" "}
+                      <Link to="/login" className="mx-1 font-semibold text-brand-600 hover:underline">
+                        sign in
+                      </Link>{" "}
+                      and submit from your account page instead.
+                    </p>
+                  </div>
+                )}
               </aside>
 
               <div className="reveal scroll-mt-24 lg:col-span-3" data-reveal-delay="100" id="new-ticket">
@@ -367,7 +473,9 @@ export default function Support() {
                           Ticket created
                         </h2>
                         <p className="mt-2 text-sm leading-relaxed text-green-800">
-                          We received “{created.title}”. Save the reference and access code below.
+                          {created.accountOwned
+                            ? `We received “${created.title}”. It is linked to your account.`
+                            : `We received “${created.title}”. Save the reference and access code below.`}
                         </p>
                       </div>
                     </div>
@@ -379,34 +487,45 @@ export default function Support() {
                           {created.reference}
                         </dd>
                       </div>
-                      <div>
-                        <dt className="text-xs font-medium text-slate-500">Access code</dt>
-                        <dd className="mt-1 flex items-start gap-2">
-                          <code className="min-w-0 flex-1 break-all rounded bg-slate-100 px-2 py-1.5 font-mono text-xs text-slate-800">
-                            {created.accessToken}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => void copyAccessCode()}
-                            className="inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-brand-400 hover:text-brand-600"
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                            {copied ? "Copied" : "Copy"}
-                          </button>
-                        </dd>
-                      </div>
+                      {!created.accountOwned && created.accessToken && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500">Access code</dt>
+                          <dd className="mt-1 flex items-start gap-2">
+                            <code className="min-w-0 flex-1 break-all rounded bg-slate-100 px-2 py-1.5 font-mono text-xs text-slate-800">
+                              {created.accessToken}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => void copyAccessCode()}
+                              className="inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-brand-400 hover:text-brand-600"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              {copied ? "Copied" : "Copy"}
+                            </button>
+                          </dd>
+                        </div>
+                      )}
                     </dl>
 
                     <p className="mt-4 text-xs leading-relaxed text-green-800">
-                      Enter both values on the lookup page to see progress and our
-                      replies. The access code is shown only once; this tab keeps a
-                      copy, so paste your own copy somewhere safe before closing it.
+                      {created.accountOwned
+                        ? "Follow its status and replies from My tickets at any time."
+                        : "Enter both values on the lookup page to see progress and our replies. The access code is shown only once; this tab keeps a copy, so paste your own copy somewhere safe before closing it."}
                     </p>
 
                     <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-                      <Link to="/ticket" className="btn-primary flex-1">
-                        Track my ticket
-                      </Link>
+                      {created.accountOwned ? (
+                        <Link
+                          to={`/account/tickets/${created.reference}`}
+                          className="btn-primary flex-1"
+                        >
+                          View my ticket
+                        </Link>
+                      ) : (
+                        <Link to="/ticket" className="btn-primary flex-1">
+                          Track my ticket
+                        </Link>
+                      )}
                       <button type="button" onClick={startAnother} className="btn-secondary flex-1">
                         Submit another
                       </button>
@@ -422,6 +541,17 @@ export default function Support() {
                     <p className="mt-2 text-sm text-slate-500">
                       Fields marked <span className="text-red-500">*</span> are required.
                     </p>
+
+                    {signedIn && accountUser && (
+                      <div className="mt-5 flex items-start gap-3 rounded-lg border border-brand-100 bg-brand-50/60 p-4 text-xs leading-relaxed text-slate-600">
+                        <UserRound className="mt-0.5 h-4 w-4 flex-shrink-0 text-brand-500" />
+                        <p>
+                          Signed in as{" "}
+                          <span className="font-semibold text-slate-800">{accountUser.email}</span>.
+                          No email verification is needed — this ticket is attached to your account.
+                        </p>
+                      </div>
+                    )}
 
                     {!apiConfigured && (
                       <div
@@ -447,36 +577,38 @@ export default function Support() {
                     )}
 
                     <div className="mt-6 space-y-5">
-                      <div>
-                        <label htmlFor="support-email" className="mb-1.5 block text-sm font-medium text-slate-700">
-                          Email address <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          id="support-email"
-                          name="email"
-                          type="email"
-                          value={formData.email}
-                          onChange={handleChange}
-                          className={inputClass("email")}
-                          placeholder="you@example.com"
-                          maxLength={254}
-                          aria-invalid={!!errors.email}
-                        />
-                        {errors.email && (
-                          <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
-                            <AlertCircle className="h-3 w-3" />
-                            {errors.email}
-                          </p>
-                        )}
-                        {apiConfigured && (
-                          <EmailVerificationCard
-                            email={normalizedEmail}
-                            canRequest={!errors.email}
-                            verification={verification}
-                            showNudge={needsVerification}
+                      {!signedIn && (
+                        <div>
+                          <label htmlFor="support-email" className="mb-1.5 block text-sm font-medium text-slate-700">
+                            Email address <span className="text-red-500">*</span>
+                          </label>
+                          <input
+                            id="support-email"
+                            name="email"
+                            type="email"
+                            value={formData.email}
+                            onChange={handleChange}
+                            className={inputClass("email")}
+                            placeholder="you@example.com"
+                            maxLength={254}
+                            aria-invalid={!!errors.email}
                           />
-                        )}
-                      </div>
+                          {errors.email && (
+                            <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
+                              <AlertCircle className="h-3 w-3" />
+                              {errors.email}
+                            </p>
+                          )}
+                          {apiConfigured && (
+                            <EmailVerificationCard
+                              email={normalizedEmail}
+                              canRequest={!errors.email}
+                              verification={verification}
+                              showNudge={needsVerification}
+                            />
+                          )}
+                        </div>
+                      )}
 
                       <div>
                         <label htmlFor="support-name" className="mb-1.5 block text-sm font-medium text-slate-700">
@@ -600,7 +732,7 @@ export default function Support() {
                             <Loader2 className="h-4 w-4 animate-spin" />
                             Submitting...
                           </>
-                        ) : apiConfigured && !emailProofReady ? (
+                        ) : !signedIn && apiConfigured && !emailProofReady ? (
                           <>
                             <ShieldCheck className="h-4 w-4" />
                             Verify email to submit

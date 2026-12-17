@@ -45,7 +45,16 @@ test.before(async () => {
             ('b@example.test', date('now'), 'failed', datetime('now'))`
   ).run();
 
-  const owner = adminRepo.findAdminByEmail("owner@example.test");
+  let owner = adminRepo.findAdminByEmail("owner@example.test");
+  if (!owner) {
+    const id = adminRepo.insertAdminByEmail({
+      email: "owner@example.test",
+      displayName: "Owner",
+      role: "owner",
+      passwordHash: `random$${"a".repeat(64)}`,
+    });
+    owner = adminRepo.findAdminById(id);
+  }
   const token = crypto.randomBytes(24).toString("base64url");
   const future = new Date(Date.now() + 3600_000).toISOString().replace("T", " ").slice(0, 19);
   adminRepo.insertSession({

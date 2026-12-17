@@ -74,6 +74,34 @@ describe("admin API client", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("restores the console from the endpoint that carries permissions", async () => {
+    const permissions = [
+      "dashboard.view",
+      "tickets.view",
+      "tickets.reply",
+      "users.view",
+      "admins.view",
+      "audit.view",
+    ];
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          admin: { id: 1, email: "owner@gmail.com", displayName: "Owner", role: "owner" },
+          permissions,
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await adminMe();
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/admin/console/me");
+    expect(init.credentials).toBe("include");
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.permissions).toEqual(permissions);
+  });
+
   it("maps server errors without exposing internals", async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ ok: false, error: "forbidden", message: "No access" }), {

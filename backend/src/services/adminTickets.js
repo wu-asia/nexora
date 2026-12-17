@@ -47,6 +47,9 @@ function toListItem(row) {
     ...row,
     isAnonymous: row.is_anonymous === 1,
     adminUnread: row.admin_unread === 1,
+    userId: row.user_id ?? null,
+    isRegisteredUser: row.user_id != null,
+    userDisplayName: row.user_display_name ?? null,
   };
 }
 
@@ -84,6 +87,9 @@ function toDetail(ticket, thread, events) {
     submitterName: ticket.submitter_name,
     contactEmail: ticket.contact_email,
     isAnonymous: ticket.is_anonymous === 1,
+    userId: ticket.user_id ?? null,
+    isRegisteredUser: ticket.user_id != null,
+    userDisplayName: ticket.user_display_name ?? null,
     visitCount: ticket.visit_count,
     createdAt: ticket.created_at,
     updatedAt: ticket.updated_at,

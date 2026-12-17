@@ -1,159 +1,213 @@
-import { useState, useEffect, useRef, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, Navigate } from "react-router-dom";
 import {
-  Mail,
-  Send,
   AlertCircle,
   CheckCircle2,
+  Copy,
   Info,
   Loader2,
+  Mail,
+  Send,
   ShieldCheck,
-  RefreshCw,
+  UserRound,
 } from "lucide-react";
 import SEO from "../components/SEO";
-import CodeInput from "../components/CodeInput";
-import { useScrollReveal } from "../hooks/useScrollReveal";
+import EmailVerificationCard from "../components/support/EmailVerificationCard";
+import {
+  createTicket,
+  getFeedbackMeta,
+  getFeedbackToken,
+  type FeedbackLimits,
+  type FeedbackType,
+  type FeedbackTypeOption,
+} from "../api/feedback";
 import { useEmailVerification } from "../hooks/useEmailVerification";
-import { SITE_CONFIG, SERVICES } from "../config/site";
+import { getApiBaseUrl, SITE_CONFIG } from "../config/site";
+import { saveTicketCredentials } from "../lib/ticketCredentials";
+import { useScrollReveal } from "../hooks/useScrollReveal";
+import { useOptionalAccount } from "../context/AccountContext";
 
 interface FormErrors {
   name?: string;
   email?: string;
-  service?: string;
-  subject?: string;
-  message?: string;
+  type?: string;
+  title?: string;
+  description?: string;
 }
 
-type Status = "idle" | "submitting" | "success" | "error";
+type SubmitStatus = "idle" | "submitting" | "success" | "error";
 
-/** Shape returned by POST /api/contact on a 400. */
-interface ApiErrorBody {
-  ok: false;
-  error: string;
-  fields?: FormErrors;
-  message?: string;
+interface CreatedTicket {
+  reference: string;
+  accessToken: string;
+  subject: string;
 }
 
-/** Mutable copy of the default site config, typed loosely for env overrides. */
-const API_BASE = SITE_CONFIG.apiBaseUrl;
+const DEFAULT_TYPES: FeedbackTypeOption[] = [
+  { value: "bug", label: "Bug report", description: "Something is broken or behaves incorrectly" },
+  { value: "feature", label: "Feature request", description: "A capability you would like added or improved" },
+  { value: "question", label: "Question", description: "You need information or help" },
+  { value: "other", label: "Other", description: "None of the above" },
+];
 
+const DEFAULT_LIMITS: FeedbackLimits = {
+  title: { min: 4, max: 140 },
+  description: { min: 20, max: 5000 },
+  reply: { min: 1, max: 5000 },
+  name: { min: 2, max: 80 },
+};
+
+const EMAIL_RE =
+  /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i;
+
+const EMPTY_FORM = {
+  name: "",
+  email: "",
+  type: "" as FeedbackType | "",
+  title: "",
+  description: "",
+};
+
+/**
+ * Guest contact form.
+ *
+ * Guests submit through the existing unified ticket API (/api/feedback):
+ * the email is verified first, then the ticket carries a reference and an
+ * access code that the lookup page (/ticket) already understands. Signed-in
+ * users never see this guest form — they are redirected to their Tickets page.
+ */
 export default function Contact() {
   useScrollReveal();
 
-  const [formData, setFormData] = useState({
-    name: "",
-    email: "",
-    service: "",
-    subject: "",
-    message: "",
-  });
+  const account = useOptionalAccount();
+  const apiConfigured = Boolean(getApiBaseUrl());
+
+  const [formData, setFormData] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
-  const [status, setStatus] = useState<Status>("idle");
-  const [submitError, setSubmitError] = useState<string>("");
-
-  // Honeypot: real users never see or fill this.
+  const [status, setStatus] = useState<SubmitStatus>("idle");
+  const [submitError, setSubmitError] = useState("");
+  const [needsVerification, setNeedsVerification] = useState(false);
   const [honeypot, setHoneypot] = useState("");
-  // Signed timestamp issued by the API, used for anti-bot submit timing.
-  const formTokenRef = useRef<string>("");
+  const [types, setTypes] = useState<FeedbackTypeOption[]>(DEFAULT_TYPES);
+  const [limits, setLimits] = useState<FeedbackLimits>(DEFAULT_LIMITS);
+  const [created, setCreated] = useState<CreatedTicket | null>(null);
+  const [copied, setCopied] = useState(false);
 
-  // Email verification step. Only active when an API is configured — without
-  // one there is nothing to verify against, and the form keeps its original
-  // static behaviour.
+  const formTokenRef = useRef("");
+  const submittingRef = useRef(false);
+
   const normalizedEmail = formData.email.trim().toLowerCase();
   const verification = useEmailVerification({ email: normalizedEmail });
 
-  // UI state alone is never authoritative. The proof returned by the server
-  // is bound to one address, so it must match the address currently in the
-  // form before the submission is allowed.
-  const emailProofReady =
-    verification.isVerified && verification.verifiedEmail === normalizedEmail;
+  const refreshFormToken = useCallback(async () => {
+    if (!apiConfigured) return;
+    const result = await getFeedbackToken();
+    if (result.ok) formTokenRef.current = result.token;
+  }, [apiConfigured]);
 
-  // Drives the "please verify first" nudge when the visitor tries to submit
-  // without completing the step.
-  const [needsVerification, setNeedsVerification] = useState(false);
-
-  // Fetch a fresh token when the form mounts. Failure is non-fatal:
-  // it only means the timing check will reject the submission until reload.
   useEffect(() => {
-    if (!API_BASE) return;
+    void refreshFormToken();
+  }, [refreshFormToken]);
+
+  useEffect(() => {
+    if (!apiConfigured) return;
     let cancelled = false;
-
-    fetch(`${API_BASE}/api/contact/token`, { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data?.token) formTokenRef.current = data.token;
-      })
-      .catch(() => {
-        /* Token is a spam signal, not a hard requirement. */
-      });
-
+    void getFeedbackMeta().then((result) => {
+      if (cancelled || !result.ok) return;
+      if (result.types.length > 0) setTypes(result.types);
+      setLimits(result.limits);
+    });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [apiConfigured]);
 
-  const validate = (): boolean => {
-    const newErrors: FormErrors = {};
+  // Signed-in regular users use Tickets; never show them the guest form.
+  // When no provider is mounted (e.g. an isolated page test) this is a guest.
+  if (account?.status === "authenticated") {
+    return <Navigate to="/account/tickets" replace />;
+  }
+  if (account?.status === "loading") {
+    return (
+      <div
+        role="status"
+        className="flex min-h-[50vh] items-center justify-center gap-2 text-sm text-slate-500"
+      >
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Checking your session...
+      </div>
+    );
+  }
 
-    if (!formData.name.trim()) {
-      newErrors.name = "Name is required.";
-    } else if (formData.name.trim().length < 2) {
-      newErrors.name = "Name must be at least 2 characters.";
-    } else if (formData.name.trim().length > 100) {
-      newErrors.name = "Name must be 100 characters or fewer.";
-    }
-
-    if (!formData.email.trim()) {
-      newErrors.email = "Email is required.";
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
-      newErrors.email = "Please enter a valid email address.";
-    } else if (formData.email.trim().length > 254) {
-      newErrors.email = "Email must be 254 characters or fewer.";
-    }
-
-    if (!formData.service) {
-      newErrors.service = "Please select a service.";
-    }
-
-    if (formData.subject.trim().length > 120) {
-      newErrors.subject = "Subject must be 120 characters or fewer.";
-    }
-
-    if (!formData.message.trim()) {
-      newErrors.message = "Message is required.";
-    } else if (formData.message.trim().length < 10) {
-      newErrors.message = "Message must be at least 10 characters.";
-    } else if (formData.message.trim().length > 5000) {
-      newErrors.message = "Message must be 5000 characters or fewer.";
-    }
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  };
+  const emailProofReady =
+    verification.isVerified && verification.verifiedEmail === normalizedEmail;
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
   ) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
-    // Clear field error on change
     if (errors[name as keyof FormErrors]) {
       setErrors((prev) => ({ ...prev, [name]: undefined }));
     }
+    if (name === "email") setNeedsVerification(false);
+  };
+
+  const validate = (): boolean => {
+    const next: FormErrors = {};
+
+    const name = formData.name.trim();
+    if (!name) {
+      next.name = "Enter your name.";
+    } else if (name.length < limits.name.min || name.length > limits.name.max) {
+      next.name = `Your name must be between ${limits.name.min} and ${limits.name.max} characters.`;
+    }
+
+    const email = formData.email.trim();
+    if (!email) {
+      next.email = "Enter your email address.";
+    } else if (!EMAIL_RE.test(email) || email.length > 254) {
+      next.email = "Enter a valid email address.";
+    }
+
+    if (!formData.type) {
+      next.type = "Choose a category.";
+    }
+
+    const subject = formData.title.trim();
+    if (!subject) {
+      next.title = "Enter a subject.";
+    } else if (subject.length < limits.title.min || subject.length > limits.title.max) {
+      next.title = `The subject must be between ${limits.title.min} and ${limits.title.max} characters.`;
+    }
+
+    const message = formData.description.trim();
+    if (!message) {
+      next.description = "Enter a message.";
+    } else if (
+      message.length < limits.description.min ||
+      message.length > limits.description.max
+    ) {
+      next.description = `The message must be between ${limits.description.min} and ${limits.description.max} characters.`;
+    }
+
+    setErrors(next);
+    return Object.keys(next).length === 0;
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || status === "submitting") return;
 
-    if (status === "submitting") return;
+    if (!apiConfigured) {
+      setStatus("error");
+      setSubmitError("The support service is not configured. Please contact us by email instead.");
+      return;
+    }
 
-    // Verification runs before the full-field validation so the visitor is
-    // told about the blocking step first, not about a field further down the
-    // form they have not reached yet.
-    if (API_BASE && !emailProofReady) {
+    if (!emailProofReady) {
       setNeedsVerification(true);
-      // If the address itself is fine and a code has not been requested,
-      // start that for them rather than just showing a warning.
-      if (formData.email.trim() && !errors.email && verification.phase === "idle") {
+      if (normalizedEmail && !errors.email && verification.phase === "idle") {
         void verification.requestCode();
       }
       return;
@@ -161,87 +215,94 @@ export default function Contact() {
 
     if (!validate()) return;
 
-    setNeedsVerification(false);
+    setErrors({});
     setSubmitError("");
-
-    // No API configured — keep the original static-site behaviour
-    // so the deployed site is unchanged until VITE_API_BASE_URL is set.
-    if (!API_BASE) {
-      setStatus("success");
-      return;
-    }
-
+    setNeedsVerification(false);
+    submittingRef.current = true;
     setStatus("submitting");
 
     try {
-      const res = await fetch(`${API_BASE}/api/contact`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        // A paused sandbox can take up to ~45s to wake.
-        signal: AbortSignal.timeout(60_000),
-        body: JSON.stringify({
-          ...formData,
-          website: honeypot,
-          formToken: formTokenRef.current,
-          emailProofToken: verification.proofToken,
-        }),
+      const result = await createTicket({
+        type: formData.type as FeedbackType,
+        title: formData.title.trim(),
+        description: formData.description.trim(),
+        name: formData.name.trim() || undefined,
+        email: normalizedEmail,
+        website: honeypot,
+        formToken: formTokenRef.current,
+        emailProofToken: verification.proofToken,
       });
 
-      if (res.ok) {
+      if (result.ok && result.reference && result.accessToken) {
+        saveTicketCredentials({
+          reference: result.reference,
+          accessToken: result.accessToken,
+        });
+        setCreated({
+          reference: result.reference,
+          accessToken: result.accessToken,
+          subject: result.ticket?.title ?? formData.title.trim(),
+        });
         setStatus("success");
-        setFormData({ name: "", email: "", service: "", subject: "", message: "" });
+        setFormData(EMPTY_FORM);
         setHoneypot("");
-        // The proof was tied to the address just submitted; a fresh message
-        // needs a fresh verification.
         verification.reset();
-        setNeedsVerification(false);
+        void refreshFormToken();
         return;
       }
 
-      const body = (await res.json().catch(() => null)) as ApiErrorBody | null;
-
-      if (body?.error === "validation_failed" && body.fields) {
-        setErrors(body.fields);
+      if (result.ok) {
         setStatus("error");
-        setSubmitError("Please correct the highlighted fields.");
+        setSubmitError("The submission was not confirmed. Refresh the page and try again.");
         return;
       }
 
-      if (body?.error === "rate_limited") {
-        setStatus("error");
-        setSubmitError(
-          "Too many submissions. Please wait a few minutes and try again."
-        );
-        return;
-      }
-
-      // The server is the final authority on proof validity. If it rejects
-      // the token, discard the whole verification step instead of leaving the
-      // form in a state that will keep failing on every submit.
-      if (
-        body?.error === "email_verification_required" ||
-        body?.error === "email_verification_invalid" ||
-        body?.error === "email_verification_expired"
+      if (result.code === "validation_failed" && result.fields) {
+        setErrors({
+          name: result.fields.name,
+          email: result.fields.email,
+          type: result.fields.type,
+          title: result.fields.title,
+          description: result.fields.description,
+        });
+        setSubmitError("Check the fields highlighted in the form.");
+      } else if (result.code === "invalid_submission") {
+        setSubmitError(result.message);
+        void refreshFormToken();
+      } else if (
+        result.code === "email_verification_required" ||
+        result.code === "email_verification_invalid" ||
+        result.code === "email_verification_expired"
       ) {
         verification.reset();
         setNeedsVerification(true);
-        setStatus("error");
-        setSubmitError(
-          body.message || "Your email verification is no longer valid. Verify your email again before sending."
-        );
-        return;
+        setSubmitError(result.message);
+      } else {
+        setSubmitError(result.message);
       }
-
       setStatus("error");
-      setSubmitError(
-        body?.message || "We could not send your message. Please try again."
-      );
-    } catch {
-      setStatus("error");
-      setSubmitError(
-        "Network error — the message was not sent. Please try again, or email us directly."
-      );
+    } finally {
+      submittingRef.current = false;
     }
+  };
+
+  const copyAccessCode = async () => {
+    if (!created) return;
+    try {
+      await navigator.clipboard.writeText(created.accessToken);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const startAnother = () => {
+    setCreated(null);
+    setStatus("idle");
+    setSubmitError("");
+    setCopied(false);
+    verification.reset();
   };
 
   const inputClass = (field: keyof FormErrors) =>
@@ -255,7 +316,7 @@ export default function Contact() {
     <>
       <SEO
         title="Contact"
-        description="Get in touch with Nexora for IT consulting, software development, technical support, or technology solutions."
+        description="Get in touch with Nexora for IT consulting, software development, or technical support. Verify your email and receive a ticket reference to track replies."
         path="/contact"
       />
       <div className="pt-16 md:pt-18">
@@ -273,9 +334,10 @@ export default function Contact() {
                 Let's talk about your project.
               </h1>
               <p className="mt-6 text-lg leading-relaxed text-slate-300">
-                Whether you have a specific project in mind or just want to
-                explore what's possible, send us a message and we'll get back to
-                you.
+                Whether you have a specific project in mind or need technical
+                help, send us a message. Once your email is verified we open a
+                support ticket and give you a reference so you can track every
+                reply.
               </p>
             </div>
           </div>
@@ -315,387 +377,328 @@ export default function Contact() {
                   ))}
                 </div>
 
-                {/* Note about form */}
-                {!API_BASE && (
-                  <div className="mt-8 flex items-start gap-3 rounded-lg bg-slate-50 p-4 text-xs leading-relaxed text-slate-500">
+                <div className="mt-8 space-y-4">
+                  <div className="card">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
+                      <ShieldCheck className="h-5 w-5" />
+                    </div>
+                    <h2 className="mt-4 text-lg font-bold text-slate-900">
+                      Before you submit
+                    </h2>
+                    <ul className="mt-4 space-y-3 text-sm leading-relaxed text-slate-600">
+                      <li>· Verify your email address so we can open your ticket.</li>
+                      <li>· Include the steps to reproduce, the exact error, and when it happened.</li>
+                      <li>· Keep the ticket reference and access code — a lookup needs both.</li>
+                    </ul>
+                  </div>
+
+                  <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-5 text-xs leading-relaxed text-slate-500">
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-slate-400" />
                     <p>
-                      The contact form below includes front-end validation only.
-                      To receive submissions, connect it to a backend or email
-                      service. Until then, please use the email address above for
-                      inquiries.
+                      Already have a ticket?{" "}
+                      <Link to="/ticket" className="mx-1 font-semibold text-brand-600 hover:underline">
+                        Track a ticket
+                      </Link>{" "}
+                      to read the replies. You can also email {SITE_CONFIG.contactEmails[0]} directly.
                     </p>
                   </div>
-                )}
+
+                  <div className="flex items-start gap-3 rounded-xl border border-brand-100 bg-brand-50/50 p-5 text-xs leading-relaxed text-slate-600">
+                    <UserRound className="mt-0.5 h-4 w-4 flex-shrink-0 text-brand-500" />
+                    <p>
+                      Submitting as a guest works without an account. Prefer to keep
+                      every ticket together?{" "}
+                      <Link to="/register" className="mx-1 font-semibold text-brand-600 hover:underline">
+                        Create an account
+                      </Link>{" "}
+                      or{" "}
+                      <Link to="/login" className="mx-1 font-semibold text-brand-600 hover:underline">
+                        sign in
+                      </Link>{" "}
+                      and Contact opens your Tickets page instead.
+                    </p>
+                  </div>
+                </div>
               </div>
 
               {/* Form */}
               <div className="reveal lg:col-span-3" data-reveal-delay="100">
-                <form
-                  onSubmit={handleSubmit}
-                  noValidate
-                  className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm md:p-8"
-                >
-                  <h2 className="text-xl font-bold text-slate-900">
-                    Send a Message
-                  </h2>
-                  <p className="mt-2 text-sm text-slate-500">
-                    Fill out the form below and we'll get back to you.
-                  </p>
+                {status === "success" && created ? (
+                  <div className="rounded-2xl border border-green-200 bg-green-50/60 p-6 shadow-sm md:p-8">
+                    <div className="flex items-start gap-3">
+                      <CheckCircle2 className="mt-0.5 h-6 w-6 flex-shrink-0 text-green-600" />
+                      <div className="min-w-0">
+                        <h2 className="text-xl font-bold text-green-900">Ticket created</h2>
+                        <p className="mt-2 text-sm leading-relaxed text-green-800">
+                          We received “{created.subject}”. Save the reference and access code below.
+                        </p>
+                      </div>
+                    </div>
 
-                  {/* Success message */}
-                  {status === "success" && (
-                    <div className="mt-6 flex items-start gap-3 rounded-lg border border-green-200 bg-green-50 p-4">
-                      <CheckCircle2 className="mt-0.5 h-5 w-5 flex-shrink-0 text-green-600" />
+                    <dl className="mt-6 space-y-4 rounded-xl border border-green-200 bg-white p-5">
                       <div>
-                        {API_BASE ? (
+                        <dt className="text-xs font-medium text-slate-500">Ticket reference</dt>
+                        <dd className="mt-1 font-mono text-lg font-bold tracking-wide text-slate-900">
+                          {created.reference}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">Access code</dt>
+                        <dd className="mt-1 flex items-start gap-2">
+                          <code className="min-w-0 flex-1 break-all rounded bg-slate-100 px-2 py-1.5 font-mono text-xs text-slate-800">
+                            {created.accessToken}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void copyAccessCode()}
+                            className="inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-brand-400 hover:text-brand-600"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            {copied ? "Copied" : "Copy"}
+                          </button>
+                        </dd>
+                      </div>
+                    </dl>
+
+                    <p className="mt-4 text-xs leading-relaxed text-green-800">
+                      Enter both values on the lookup page to see progress and our
+                      replies. The access code is shown only once; this tab keeps a
+                      copy, so paste your own copy somewhere safe before closing it.
+                    </p>
+
+                    <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+                      <Link to="/ticket" className="btn-primary flex-1">
+                        Track my ticket
+                      </Link>
+                      <button type="button" onClick={startAnother} className="btn-secondary flex-1">
+                        Submit another
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleSubmit}
+                    noValidate
+                    className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm md:p-8"
+                  >
+                    <h2 className="text-xl font-bold text-slate-900">Send a Message</h2>
+                    <p className="mt-2 text-sm text-slate-500">
+                      Fields marked <span className="text-red-500">*</span> are required.
+                    </p>
+
+                    {!apiConfigured && (
+                      <div
+                        role="status"
+                        className="mt-5 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-800"
+                      >
+                        <Info className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                        <span>The support service is not configured yet. Please contact us by email.</span>
+                      </div>
+                    )}
+
+                    {status === "error" && submitError && (
+                      <div
+                        role="alert"
+                        className="mt-5 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4"
+                      >
+                        <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
+                        <div>
+                          <p className="text-sm font-semibold text-red-800">Message not sent.</p>
+                          <p className="mt-1 text-xs text-red-700">{submitError}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="mt-6 space-y-5">
+                      {/* Name */}
+                      <div>
+                        <label
+                          htmlFor="contact-name"
+                          className="mb-1.5 block text-sm font-medium text-slate-700"
+                        >
+                          Name <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          id="contact-name"
+                          name="name"
+                          type="text"
+                          value={formData.name}
+                          onChange={handleChange}
+                          className={inputClass("name")}
+                          placeholder="Your name"
+                          maxLength={limits.name.max}
+                          aria-invalid={!!errors.name}
+                        />
+                        {errors.name && (
+                          <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
+                            <AlertCircle className="h-3 w-3" />
+                            {errors.name}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Email */}
+                      <div>
+                        <label
+                          htmlFor="contact-email"
+                          className="mb-1.5 block text-sm font-medium text-slate-700"
+                        >
+                          Email <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          id="contact-email"
+                          name="email"
+                          type="email"
+                          value={formData.email}
+                          onChange={handleChange}
+                          className={inputClass("email")}
+                          placeholder="you@example.com"
+                          maxLength={254}
+                          aria-invalid={!!errors.email}
+                        />
+                        {errors.email && (
+                          <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
+                            <AlertCircle className="h-3 w-3" />
+                            {errors.email}
+                          </p>
+                        )}
+                        {apiConfigured && (
+                          <EmailVerificationCard
+                            email={normalizedEmail}
+                            canRequest={!errors.email}
+                            verification={verification}
+                            showNudge={needsVerification}
+                          />
+                        )}
+                      </div>
+
+                      {/* Category */}
+                      <div>
+                        <label
+                          htmlFor="contact-category"
+                          className="mb-1.5 block text-sm font-medium text-slate-700"
+                        >
+                          Category <span className="text-red-500">*</span>
+                        </label>
+                        <select
+                          id="contact-category"
+                          name="type"
+                          value={formData.type}
+                          onChange={handleChange}
+                          className={inputClass("type")}
+                          aria-invalid={!!errors.type}
+                        >
+                          <option value="">Choose a category...</option>
+                          {types.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                        {errors.type && (
+                          <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
+                            <AlertCircle className="h-3 w-3" />
+                            {errors.type}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Subject */}
+                      <div>
+                        <label
+                          htmlFor="contact-subject"
+                          className="mb-1.5 block text-sm font-medium text-slate-700"
+                        >
+                          Subject <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          id="contact-subject"
+                          name="title"
+                          type="text"
+                          value={formData.title}
+                          onChange={handleChange}
+                          className={inputClass("title")}
+                          placeholder="Brief summary of your inquiry"
+                          maxLength={limits.title.max}
+                          aria-invalid={!!errors.title}
+                        />
+                        {errors.title && (
+                          <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
+                            <AlertCircle className="h-3 w-3" />
+                            {errors.title}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Message */}
+                      <div>
+                        <label
+                          htmlFor="contact-message"
+                          className="mb-1.5 block text-sm font-medium text-slate-700"
+                        >
+                          Message <span className="text-red-500">*</span>
+                        </label>
+                        <textarea
+                          id="contact-message"
+                          name="description"
+                          value={formData.description}
+                          onChange={handleChange}
+                          rows={6}
+                          maxLength={limits.description.max}
+                          className={`${inputClass("description")} resize-y`}
+                          placeholder="Tell us what happened or what you need help with..."
+                          aria-invalid={!!errors.description}
+                        />
+                        <p className="mt-1 text-right text-[11px] text-slate-400">
+                          {formData.description.trim().length} / {limits.description.max}
+                        </p>
+                        {errors.description && (
+                          <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
+                            <AlertCircle className="h-3 w-3" />
+                            {errors.description}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Honeypot — hidden from users and assistive tech. */}
+                      <div className="hidden" aria-hidden="true">
+                        <label htmlFor="contact-website">Website</label>
+                        <input
+                          id="contact-website"
+                          name="website"
+                          type="text"
+                          tabIndex={-1}
+                          autoComplete="off"
+                          value={honeypot}
+                          onChange={(e) => setHoneypot(e.target.value)}
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={status === "submitting" || !apiConfigured}
+                        className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-70"
+                      >
+                        {status === "submitting" ? (
                           <>
-                            <p className="text-sm font-semibold text-green-800">
-                              Message sent successfully.
-                            </p>
-                            <p className="mt-1 text-xs text-green-700">
-                              Thank you for getting in touch. We typically
-                              respond within 1–2 business days.
-                            </p>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Submitting...
+                          </>
+                        ) : apiConfigured && !emailProofReady ? (
+                          <>
+                            <ShieldCheck className="h-4 w-4" />
+                            Verify email to submit
                           </>
                         ) : (
                           <>
-                            <p className="text-sm font-semibold text-green-800">
-                              Form validation passed.
-                            </p>
-                            <p className="mt-1 text-xs text-green-700">
-                              Your message has been validated successfully.
-                              However, no backend email service is currently
-                              configured — please send your inquiry directly to{" "}
-                              {SITE_CONFIG.contactEmails.map((email, idx) => (
-                                <span key={email}>
-                                  <a
-                                    href={`mailto:${email}`}
-                                    className="font-semibold underline"
-                                  >
-                                    {email}
-                                  </a>
-                                  {idx < SITE_CONFIG.contactEmails.length - 1
-                                    ? " or "
-                                    : "."}
-                                </span>
-                              ))}
-                            </p>
+                            <Send className="h-4 w-4" />
+                            Submit ticket
                           </>
                         )}
-                      </div>
+                      </button>
                     </div>
-                  )}
-
-                  {/* Error message */}
-                  {status === "error" && submitError && (
-                    <div
-                      role="alert"
-                      className="mt-6 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4"
-                    >
-                      <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
-                      <div>
-                        <p className="text-sm font-semibold text-red-800">
-                          Message not sent.
-                        </p>
-                        <p className="mt-1 text-xs text-red-700">{submitError}</p>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="mt-6 space-y-5">
-                    {/* Name */}
-                    <div>
-                      <label
-                        htmlFor="name"
-                        className="mb-1.5 block text-sm font-medium text-slate-700"
-                      >
-                        Name <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        id="name"
-                        name="name"
-                        value={formData.name}
-                        onChange={handleChange}
-                        className={inputClass("name")}
-                        placeholder="Your name"
-                        aria-invalid={!!errors.name}
-                      />
-                      {errors.name && (
-                        <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
-                          <AlertCircle className="h-3 w-3" />
-                          {errors.name}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Email */}
-                    <div>
-                      <label
-                        htmlFor="email"
-                        className="mb-1.5 block text-sm font-medium text-slate-700"
-                      >
-                        Email <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="email"
-                        id="email"
-                        name="email"
-                        value={formData.email}
-                        onChange={handleChange}
-                        className={inputClass("email")}
-                        placeholder="you@example.com"
-                        aria-invalid={!!errors.email}
-                      />
-                      {errors.email && (
-                        <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
-                          <AlertCircle className="h-3 w-3" />
-                          {errors.email}
-                        </p>
-                      )}
-
-                      {/* Email verification — shown only when a backend is
-                          configured. Sits inside the Email field so the
-                          relationship to the address above is obvious. */}
-                      {API_BASE && (
-                        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
-                          {verification.phase === "verified" ? (
-                            <div className="flex items-start gap-2.5">
-                              <ShieldCheck className="mt-0.5 h-4 w-4 flex-shrink-0 text-green-600" />
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-green-800">
-                                  Email verified
-                                </p>
-                                <p className="mt-0.5 break-all text-xs text-green-700">
-                                  {normalizedEmail}
-                                </p>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <p className="text-xs font-medium text-slate-700">
-                                  {verification.phase === "awaiting" ||
-                                  verification.phase === "verifying"
-                                    ? `Verification code sent to ${normalizedEmail}`
-                                    : "Verify your email address first"}
-                                </p>
-                                <button
-                                  type="button"
-                                  onClick={() => void verification.requestCode()}
-                                  disabled={
-                                    verification.phase === "sending" ||
-                                    verification.cooldown > 0 ||
-                                    !formData.email.trim() ||
-                                    !!errors.email
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-brand-600 transition-colors hover:bg-brand-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent"
-                                >
-                                  {verification.phase === "sending" ? (
-                                    <>
-                                      <Loader2 className="h-3 w-3 animate-spin" />
-                                      Sending...
-                                    </>
-                                  ) : verification.cooldown > 0 ? (
-                                    <>
-                                      <RefreshCw className="h-3 w-3" />
-                                      Resend in {verification.cooldown}s
-                                    </>
-                                  ) : verification.phase === "idle" ? (
-                                    <>
-                                      <Mail className="h-3 w-3" />
-                                      Send code
-                                    </>
-                                  ) : (
-                                    <>
-                                      <RefreshCw className="h-3 w-3" />
-                                      Resend
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-
-                              {(verification.phase === "awaiting" ||
-                                verification.phase === "verifying") && (
-                                <div className="mt-3 space-y-2.5">
-                                  <CodeInput
-                                    value={verification.code}
-                                    onChange={verification.setCode}
-                                    onComplete={(value) => void verification.submitCode(value)}
-                                    disabled={verification.phase === "verifying"}
-                                    invalid={!!verification.error}
-                                    autoFocus
-                                  />
-                                  <div className="flex items-center justify-between gap-2">
-                                    <p className="text-[11px] text-slate-500">
-                                      The code is valid for 10 minutes and can be used once.
-                                    </p>
-                                    <button
-                                      type="button"
-                                      onClick={() => void verification.submitCode()}
-                                      disabled={verification.phase === "verifying"}
-                                      className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
-                                    >
-                                      {verification.phase === "verifying" ? "Verifying..." : "Verify"}
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-
-                              {verification.error && (
-                                <p
-                                  role="alert"
-                                  className="mt-2 flex items-start gap-1 text-xs text-red-600"
-                                >
-                                  <AlertCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
-                                  <span>{verification.error}</span>
-                                </p>
-                              )}
-
-                              {needsVerification &&
-                                !verification.error &&
-                                verification.phase === "idle" && (
-                                  <p
-                                    role="alert"
-                                    className="mt-2 flex items-start gap-1 text-xs text-amber-700"
-                                  >
-                                    <AlertCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
-                                    <span>Verify your email address before sending your message.</span>
-                                  </p>
-                                )}
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Service */}
-                    <div>
-                      <label
-                        htmlFor="service"
-                        className="mb-1.5 block text-sm font-medium text-slate-700"
-                      >
-                        Service Needed <span className="text-red-500">*</span>
-                      </label>
-                      <select
-                        id="service"
-                        name="service"
-                        value={formData.service}
-                        onChange={handleChange}
-                        className={inputClass("service")}
-                        aria-invalid={!!errors.service}
-                      >
-                        <option value="">Select a service...</option>
-                        {SERVICES.map((s) => (
-                          <option key={s.id} value={s.title}>
-                            {s.title}
-                          </option>
-                        ))}
-                        <option value="Other">Other / Not sure yet</option>
-                      </select>
-                      {errors.service && (
-                        <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
-                          <AlertCircle className="h-3 w-3" />
-                          {errors.service}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Subject (optional) */}
-                    <div>
-                      <label
-                        htmlFor="subject"
-                        className="mb-1.5 block text-sm font-medium text-slate-700"
-                      >
-                        Subject
-                      </label>
-                      <input
-                        type="text"
-                        id="subject"
-                        name="subject"
-                        value={formData.subject}
-                        onChange={handleChange}
-                        maxLength={120}
-                        className={inputClass("subject")}
-                        placeholder="Brief summary of your inquiry (optional)"
-                        aria-invalid={!!errors.subject}
-                      />
-                      {errors.subject && (
-                        <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
-                          <AlertCircle className="h-3 w-3" />
-                          {errors.subject}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Message */}
-                    <div>
-                      <label
-                        htmlFor="message"
-                        className="mb-1.5 block text-sm font-medium text-slate-700"
-                      >
-                        Message <span className="text-red-500">*</span>
-                      </label>
-                      <textarea
-                        id="message"
-                        name="message"
-                        value={formData.message}
-                        onChange={handleChange}
-                        rows={5}
-                        maxLength={5000}
-                        className={`${inputClass("message")} resize-y`}
-                        placeholder="Tell us about your project or technical challenge..."
-                        aria-invalid={!!errors.message}
-                      />
-                      {errors.message && (
-                        <p className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
-                          <AlertCircle className="h-3 w-3" />
-                          {errors.message}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Honeypot — hidden from users and assistive tech.
-                        Bots that fill every input get silently discarded. */}
-                    <div className="hidden" aria-hidden="true">
-                      <label htmlFor="website">Website</label>
-                      <input
-                        type="text"
-                        id="website"
-                        name="website"
-                        tabIndex={-1}
-                        autoComplete="off"
-                        value={honeypot}
-                        onChange={(e) => setHoneypot(e.target.value)}
-                      />
-                    </div>
-
-                    {/* Submit */}
-                    <button
-                      type="submit"
-                      disabled={status === "submitting"}
-                      className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-70"
-                    >
-                      {status === "submitting" ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Sending...
-                        </>
-                      ) : API_BASE && !emailProofReady ? (
-                        <>
-                          <ShieldCheck className="h-4 w-4" />
-                          Verify Email to Send
-                        </>
-                      ) : (
-                        <>
-                          <Send className="h-4 w-4" />
-                          Send Message
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </form>
+                  </form>
+                )}
               </div>
             </div>
           </div>

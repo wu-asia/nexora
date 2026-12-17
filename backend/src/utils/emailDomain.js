@@ -1,9 +1,10 @@
 /**
- * Email domain whitelist matching.
+ * Email domain parsing and validation helpers.
  *
- * The requirement is strict: a domain is supported only if it is an exact,
- * case-insensitive match against config/emailDomains.js. Everything else —
- * sub-domains, suffix-appended hosts, look-alikes — is rejected.
+ * Policy (which domains are permitted) lives in the database and is enforced
+ * by services/emailAllowlist.js. This module only handles the safe, stateless
+ * parts: extracting a domain from an address and validating/normalising raw
+ * administrator input.
  *
  * The classic bypasses this module is written to survive:
  *
@@ -14,16 +15,15 @@
  *                          the LAST "@", so evil.com, not gmail.com
  *   a@xn--fiqs8s.example   punycode host that renders as something friendly
  *
- * None of these can pass, because the comparison is `Set.has(exactString)`.
- * There is no regex, no endsWith, no includes — nothing that could ever match
- * a part of a name.
+ * None of these can pass an exact match against the allowlist, because the
+ * comparison is equality (case-insensitive) with no suffix/prefix matching.
  */
 
-import {
-  SUPPORTED_EMAIL_DOMAINS,
-  SUPPORTED_EMAIL_DOMAIN_SET,
-} from "../config/emailDomains.js";
 import { normalizeEmail } from "./validation.js";
+
+const MAX_DOMAIN_LENGTH = 253;
+const MAX_LABEL_LENGTH = 63;
+const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 /**
  * Extracts the domain from an address, or "" when there is not exactly one
@@ -43,45 +43,55 @@ export function extractDomain(value) {
   const at = email.lastIndexOf("@");
   if (at < 1) return ""; // no "@", or nothing before it
 
-  const domain = email.slice(at + 1);
-  return domain;
+  return email.slice(at + 1);
 }
 
 /**
- * True only when the address's domain is on the whitelist.
+ * Canonical form used for allowlist matching.
  *
- * This is a policy check, not a syntax check: callers run the format check
- * (utils/validation.js isValidEmail) first, so "is this address shaped like
- * an address" is already answered. Here we only care about where it points.
+ * Trailing dots make "gmail.com." a distinct string from "gmail.com"; strip
+ * them so a fully-qualified spelling still matches, but nothing else.
  *
- * @param {string} value
- * @returns {boolean}
+ * @param {string} domain
+ * @returns {string}
  */
-export function isSupportedEmailDomain(value) {
-  const domain = extractDomain(value);
-  if (!domain) return false;
-
-  // Trailing dots make "gmail.com." a distinct string from "gmail.com";
-  // strip them so a fully-qualified spelling still works, but nothing else.
-  const canonical = domain.replace(/\.+$/, "");
-
-  return SUPPORTED_EMAIL_DOMAIN_SET.has(canonical);
+export function canonicalDomain(domain) {
+  // No trimming here: the address was already trimmed as a whole, so any
+  // whitespace inside the domain part is part of the value and must not be
+  // silently erased into a matching domain.
+  return String(domain).toLowerCase().replace(/\.+$/, "");
 }
 
 /**
- * The address to store and to send to: trimmed, lower-cased, domain checked.
- * Returns null when the domain is not supported, so a caller cannot forget
- * the check and accidentally proceed with an off-list address.
+ * Validates administrator-supplied domain input and returns its canonical
+ * lower-case form, or null when the value is not a bare hostname (labels of
+ * letters/digits/hyphens separated by dots, at least two labels).
  *
- * @param {string} value
+ * Rejects scheme/path/"@"/whitespace/port, leading or trailing dots, empty
+ * labels, over-long labels/domains, and all-numeric TLDs.
+ *
+ * @param {unknown} value
  * @returns {string|null}
  */
-export function normalizeSupportedEmail(value) {
-  if (!isSupportedEmailDomain(value)) return null;
-  return normalizeEmail(value);
-}
+export function normalizeDomainInput(value) {
+  if (typeof value !== "string") return null;
+  const domain = value.trim().toLowerCase();
+  if (!domain || domain.length > MAX_DOMAIN_LENGTH) return null;
+  if (domain.includes("@") || domain.includes("/") || domain.includes(":") || /\s/.test(domain)) {
+    return null;
+  }
+  if (domain.startsWith(".") || domain.endsWith(".")) return null;
 
-/** Human-readable list for error messages and metadata endpoints. */
-export function supportedDomainList() {
-  return SUPPORTED_EMAIL_DOMAINS.join(", ");
+  const labels = domain.split(".");
+  if (labels.length < 2) return null;
+  for (const label of labels) {
+    if (!label || label.length > MAX_LABEL_LENGTH) return null;
+    if (!LABEL_RE.test(label)) return null;
+  }
+
+  // A hostname's final label must not be purely numeric (e.g. "example.123").
+  const tld = labels[labels.length - 1];
+  if (!/[a-z]/.test(tld)) return null;
+
+  return domain;
 }

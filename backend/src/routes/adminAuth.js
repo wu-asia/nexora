@@ -8,12 +8,16 @@ import {
   sessionCookie,
 } from "../middleware/adminSession.js";
 import {
+  changeAdminPassword,
   createSession,
   revokeSessionById,
   sendAdminCode,
   verifyAdminCode,
   loginWithPassword,
+  sessionIdFromToken,
 } from "../services/adminAuth.js";
+import { recordSecurityEvent } from "../services/adminSecurity.js";
+import * as impersonationRepo from "../repositories/adminImpersonations.js";
 import { hashIp } from "../utils/token.js";
 import { isValidEmail, normalizeEmail } from "../utils/validation.js";
 import { AppError } from "../utils/errors.js";
@@ -23,6 +27,30 @@ const router = express.Router();
 
 function ipOf(req) {
   return hashIp(req.ip);
+}
+
+/**
+ * Records only the server-defined error code, a salted IP hash and a capped
+ * User-Agent. Passwords, codes, cookies and CSRF values never reach here.
+ */
+function recordAuthFailure(req, method, error) {
+  try {
+    const email = typeof req.adminEmail === "string" ? req.adminEmail : null;
+    const admin = email ? adminRepo.findAdminByEmail(email) : null;
+    recordSecurityEvent({
+      admin,
+      adminId: admin?.id ?? null,
+      emailAttempt: admin ? null : email,
+      event: "login_failure",
+      method,
+      result: "failure",
+      reason: error?.code ?? "unknown",
+      ipHash: ipOf(req),
+      userAgent: req.get("user-agent"),
+    });
+  } catch {
+    // History must never change the authentication response.
+  }
 }
 
 const loginIpLimit = rateLimit({
@@ -95,6 +123,7 @@ router.post("/send-code", loginIpLimit, loginUserLimit, requireEmail, async (req
     const result = await sendAdminCode({ email: req.adminEmail, ipHash: ipOf(req) });
     return res.json({ ok: true, ...result });
   } catch (error) {
+    recordAuthFailure(req, "email_code", error);
     return next(error);
   }
 });
@@ -114,11 +143,21 @@ router.post("/verify-code", loginIpLimit, loginUserLimit, requireEmail, requireC
 
     adminRepo.insertAudit({
       adminId: admin.id,
-      action: "admin_login",
+      action: "admin_email_code_login",
       targetType: "admin",
       targetId: String(admin.id),
-      detail: { role: admin.role },
+      detail: { role: admin.role, method: "email_code" },
       ipHash: ipOf(req),
+    });
+    recordSecurityEvent({
+      admin,
+      event: "login_success",
+      method: "email_code",
+      result: "success",
+      sessionId: sessionIdFromToken(session.token),
+      ipHash: ipOf(req),
+      userAgent: req.get("user-agent"),
+      detail: { role: admin.role },
     });
 
     res.set("Set-Cookie", sessionCookie(session.token, config.adminSessionTtlSeconds));
@@ -129,6 +168,7 @@ router.post("/verify-code", loginIpLimit, loginUserLimit, requireEmail, requireC
       expiresInSeconds: session.expiresInSeconds,
     });
   } catch (error) {
+    recordAuthFailure(req, "email_code", error);
     return next(error);
   }
 });
@@ -160,6 +200,7 @@ router.post("/password", loginIpLimit, loginUserLimit, requireEmail, requirePass
       expiresInSeconds: session.expiresInSeconds,
     });
   } catch (error) {
+    recordAuthFailure(req, "password", error);
     return next(error);
   }
 });
@@ -168,6 +209,53 @@ router.post("/password", loginIpLimit, loginUserLimit, requireEmail, requirePass
 router.get("/me", requireAdminSession, (req, res) => {
   return res.json({ ok: true, admin: req.admin });
 });
+
+/**
+ * POST /api/admin/auth/change-password — self-service password change, also
+ * the mandatory step for an account flagged must_change_password (created by
+ * an Owner or reset by an Owner). Available on a restricted session so the
+ * forced change can be completed after either password or code sign-in; CSRF
+ * and Origin are enforced exactly like every other cookie write.
+ */
+router.post(
+  "/change-password",
+  requireAdminSession,
+  requireAdminCsrf,
+  async (req, res, next) => {
+    try {
+      // Owner security settings (including this password) are not changeable
+      // while an impersonation session is active — the Owner must end it first.
+      if (impersonationRepo.findLiveByOwner(req.admin.id)) {
+        throw new AppError("impersonation_active", {
+          status: 409,
+          message: "End the active impersonation before changing your password.",
+        });
+      }
+      const currentPassword = req.body?.currentPassword;
+      const newPassword = req.body?.newPassword;
+      if (
+        typeof currentPassword !== "string" ||
+        currentPassword.length === 0 ||
+        currentPassword.length > 200
+      ) {
+        throw new AppError("validation_failed", {
+          status: 400,
+          message: "Enter your current password.",
+          fields: { currentPassword: "Enter your current password." },
+        });
+      }
+      const result = await changeAdminPassword({
+        adminId: req.admin.id,
+        currentPassword,
+        newPassword,
+        sessionId: req.adminSession?.session_id ?? null,
+      });
+      return res.json({ ok: true, ...result });
+    } catch (error) {
+      return next(error);
+    }
+  }
+);
 
 /** POST /api/admin/auth/logout — revokes the session and clears the cookie. */
 router.post("/logout", requireAdminSession, requireAdminCsrf, (req, res, next) => {
@@ -180,6 +268,15 @@ router.post("/logout", requireAdminSession, requireAdminCsrf, (req, res, next) =
         targetType: "admin",
         targetId: req.admin.id === null ? null : String(req.admin.id),
         ipHash: ipOf(req),
+      });
+      recordSecurityEvent({
+        adminId: req.admin.id,
+        event: "logout",
+        method: "session",
+        result: "success",
+        sessionId: req.adminSession.session_id,
+        ipHash: ipOf(req),
+        userAgent: req.get("user-agent"),
       });
     }
     res.set("Set-Cookie", clearSessionCookie());

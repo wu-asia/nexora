@@ -176,8 +176,8 @@ test("an address whose syntax is already invalid fails the format check first", 
 
   // The same input must still be refused by the domain layer when it reaches
   // it — asserted directly here so the policy module is covered independently.
-  const { isSupportedEmailDomain } = await import("../src/utils/emailDomain.js");
-  assert.equal(isSupportedEmailDomain("a@gmail.com@evil.com"), false);
+  const { isEmailDomainAllowed } = await import("../src/services/emailAllowlist.js");
+  assert.equal(isEmailDomainAllowed("a@gmail.com@evil.com"), false);
 });
 
 test("send-code never consumes quota for a rejected domain", async () => {

@@ -24,11 +24,13 @@ process.env.LOG_LEVEL = "error";
 
 const { createApp } = await import("../src/app.js");
 const { getDb, closeDb } = await import("../src/database/index.js");
+const adminRepo = await import("../src/repositories/admins.js");
 const { issueEmailProofToken } = await import("../src/utils/token.js");
 
 const app = createApp();
 let server;
 let baseUrl;
+let seededOnBoot = false;
 const sent = [];
 
 const originalFetch = globalThis.fetch;
@@ -47,6 +49,22 @@ test.before(async () => {
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  // Startup must NOT seed an Owner from env; create a legitimate Owner
+  // explicitly (the same shape the bootstrap CLI produces) for the login flow.
+  seededOnBoot = Boolean(
+    getDb()
+      .prepare("SELECT id FROM administrators WHERE email = ?")
+      .get("owner@example.test")
+  );
+  if (!seededOnBoot) {
+    adminRepo.insertAdminByEmail({
+      email: "owner@example.test",
+      displayName: "Owner",
+      role: "owner",
+      passwordHash: `random$${"b".repeat(64)}`,
+    });
+  }
 });
 
 test.after(async () => {
@@ -75,13 +93,8 @@ function lastCode() {
   return match ? match[1] : null;
 }
 
-test("the configured owner is seeded without a usable password", () => {
-  const row = getDb()
-    .prepare("SELECT * FROM administrators WHERE email = ?")
-    .get("owner@example.test");
-  assert.ok(row);
-  assert.equal(row.role, "owner");
-  assert.match(row.password_hash, /^random\$/);
+test("startup does not auto-seed an administrator from ADMIN_OWNER_EMAIL", () => {
+  assert.equal(seededOnBoot, false);
 });
 
 test("unauthenticated console access is rejected", async () => {

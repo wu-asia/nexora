@@ -49,7 +49,16 @@ let ownerCsrf;
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 
 function makeSession(email) {
-  const admin = adminRepo.findAdminByEmail(email);
+  let admin = adminRepo.findAdminByEmail(email);
+  if (!admin) {
+    const id = adminRepo.insertAdminByEmail({
+      email,
+      role: "owner",
+      displayName: "Owner",
+      passwordHash: `random$${"f".repeat(64)}`,
+    });
+    admin = adminRepo.findAdminById(id);
+  }
   const token = crypto.randomBytes(24).toString("base64url");
   const csrf = crypto.randomBytes(24).toString("base64url");
   const future = new Date(Date.now() + 3600_000).toISOString().replace("T", " ").slice(0, 19);
@@ -158,7 +167,12 @@ test("password is never trimmed or normalised", () => {
 // --- HTTP surface ----------------------------------------------------------
 
 test("an owner can create an administrator with a valid username", async () => {
-  const res = await send({ email: "alex.admin@gmail.com", username: "Alex_123", role: "admin" });
+  const res = await send({
+    email: "alex.admin@gmail.com",
+    username: "Alex_123",
+    role: "admin",
+    password: "Initial-Temp-Pass-1",
+  });
   assert.equal(res.status, 201);
   const body = await res.json();
   assert.equal(body.admin.username, "Alex_123", "casing is preserved exactly as typed");
@@ -166,7 +180,12 @@ test("an owner can create an administrator with a valid username", async () => {
 });
 
 test("a duplicate username is rejected case-insensitively over HTTP", async () => {
-  const res = await send({ email: "second.alex@gmail.com", username: "alex_123", role: "admin" });
+  const res = await send({
+    email: "second.alex@gmail.com",
+    username: "alex_123",
+    role: "admin",
+    password: "Initial-Temp-Pass-1",
+  });
   assert.equal(res.status, 409);
   const body = await res.json();
   assert.equal(body.error, "username_taken");
@@ -175,7 +194,12 @@ test("a duplicate username is rejected case-insensitively over HTTP", async () =
 });
 
 test("a different username is accepted", async () => {
-  const res = await send({ email: "alex.other@gmail.com", username: "Alex_124", role: "admin" });
+  const res = await send({
+    email: "alex.other@gmail.com",
+    username: "Alex_124",
+    role: "admin",
+    password: "Initial-Temp-Pass-1",
+  });
   assert.equal(res.status, 201);
 });
 
@@ -206,8 +230,18 @@ test("the database rejects a case-variant duplicate that bypassed the service", 
 
 test("two simultaneous inserts with the same username produce exactly one account", async () => {
   const [first, second] = await Promise.all([
-    send({ email: "race.one@gmail.com", username: "Race_Name", role: "admin" }),
-    send({ email: "race.two@gmail.com", username: "race_name", role: "admin" }),
+    send({
+      email: "race.one@gmail.com",
+      username: "Race_Name",
+      role: "admin",
+      password: "Initial-Temp-Pass-1",
+    }),
+    send({
+      email: "race.two@gmail.com",
+      username: "race_name",
+      role: "admin",
+      password: "Initial-Temp-Pass-1",
+    }),
   ]);
 
   const statuses = [first.status, second.status].sort();

@@ -18,6 +18,7 @@ function renderLogin() {
       <Routes>
         <Route path="/admin/login" element={<AdminLogin />} />
         <Route path="/admin" element={<p>Console home</p>} />
+        <Route path="/admin/change-password" element={<p>Change password screen</p>} />
       </Routes>
     </MemoryRouter>
   );
@@ -105,6 +106,30 @@ describe("admin login", () => {
 
     await user.click(screen.getByRole("button", { name: "Hide password" }));
     expect(screen.getByLabelText("Password")).toHaveAttribute("type", "password");
+  });
+
+  it("routes a password-login account that must change its password to the change screen", async () => {
+    vi.mocked(adminPasswordLogin).mockResolvedValue({
+      ok: true,
+      admin: {
+        id: 2,
+        email: "newadmin@gmail.com",
+        displayName: "New Admin",
+        role: "admin",
+        mustChangePassword: true,
+      },
+      csrfToken: "csrf-forced-change",
+    });
+    const user = userEvent.setup();
+    renderLogin();
+
+    await user.click(screen.getByRole("tab", { name: "Password" }));
+    await user.type(screen.getByLabelText("Administrator email"), "newadmin@gmail.com");
+    await user.type(screen.getByLabelText("Password"), "Temp-Password-1");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(screen.getByText("Change password screen")).toBeInTheDocument());
+    expect(setCsrfToken).toHaveBeenCalledWith("csrf-forced-change");
   });
 
   it("shows the generic failure message and clears the password field", async () => {

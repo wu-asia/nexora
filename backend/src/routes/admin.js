@@ -2,6 +2,14 @@ import express from "express";
 import { getDb } from "../database/index.js";
 import { requireAdmin } from "../middleware/requireAdmin.js";
 
+/**
+ * Legacy contact-message admin routes (static bearer token only).
+ *
+ * These are NOT part of the Owner/Admin console: the token carries no database
+ * administrator identity, role or Owner authority, and the routes are disabled
+ * by default unless ADMIN_TOKEN_ENABLED=true with a non-empty ADMIN_TOKEN.
+ */
+
 const router = express.Router();
 
 const MAX_LIMIT = 100;
@@ -13,7 +21,8 @@ function clampInt(value, { min, max, fallback }) {
   return Math.min(max, Math.max(min, parsed));
 }
 
-// Every admin route is gated. If ADMIN_TOKEN is unset each one answers 503.
+// Every legacy route is gated. A request answers 503 unless ADMIN_TOKEN is
+// non-empty AND ADMIN_TOKEN_ENABLED=true (disabled by default).
 router.use(requireAdmin);
 
 /**

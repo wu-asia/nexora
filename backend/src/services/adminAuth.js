@@ -15,13 +15,14 @@
 
 import crypto from "node:crypto";
 import { config } from "../config/index.js";
-import { getDb, transaction } from "../database/index.js";
+import { transaction } from "../database/index.js";
 import * as adminRepo from "../repositories/admins.js";
 import * as codeRepo from "../repositories/adminLoginCodes.js";
-import * as policyRepo from "../repositories/emailPolicy.js";
 import { sendEmail, maskEmail } from "./mailer.js";
 import { hashPassword, hasUsablePasswordHash, verifyPassword } from "../utils/password.js";
+import { validatePassword } from "../utils/credentials.js";
 import { AppError } from "../utils/errors.js";
+import { recordSecurityEvent } from "./adminSecurity.js";
 
 const HASH_DOMAIN = "admin-login";
 
@@ -52,48 +53,11 @@ function isoFromNow(seconds) {
 }
 
 /**
- * Seeds the first owner from configuration. Safe to call on every boot:
- * the unique index on administrators.email makes it idempotent.
+ * Owner accounts are NEVER seeded automatically on startup: an existing Owner
+ * is preserved, a deleted Owner is not recreated, and no administrator is
+ * promoted by email or by being first. Use `npm run admin:bootstrap-owner`
+ * (services/ownerBootstrap.js), an explicit one-time procedure.
  */
-export function ensureOwnerSeed() {
-  const email = config.adminOwnerEmail;
-  if (!email) return null;
-
-  let owner = adminRepo.findAdminByEmail(email);
-  if (!owner) {
-    const database = getDb();
-    try {
-      const info = database
-        .prepare(
-          `INSERT INTO administrators
-             (username, password_hash, display_name, role, email, email_verified_at)
-           VALUES (?, ?, ?, 'owner', ?, datetime('now'))`
-        )
-        .run(email, `random$${crypto.randomBytes(32).toString("hex")}`, "Owner", email);
-      owner = adminRepo.findAdminById(Number(info.lastInsertRowid));
-    } catch (error) {
-      // Another worker won the race. That is fine — the owner already exists.
-      if (!(typeof error?.code === "string" && error.code.startsWith("SQLITE_CONSTRAINT"))) {
-        throw error;
-      }
-      owner = adminRepo.findAdminByEmail(email);
-    }
-  }
-
-  // Explicit per-address allowance for the configured owner, as requested for
-  // nexoranta@gmail.com: no daily cap and no resend cooldown. The IP limiter
-  // and the global switch still apply; other addresses keep the defaults.
-  if (owner && !policyRepo.getOverride(email)) {
-    policyRepo.upsertOverride({
-      email,
-      dailyLimit: null,
-      cooldownSeconds: 0,
-      note: "Seeded owner address: no per-address quota or cooldown",
-      adminId: owner.id,
-    });
-  }
-  return owner?.id ?? null;
-}
 
 function throttled(message, seconds) {
   const error = new AppError("rate_limited", { status: 429, message });
@@ -105,9 +69,14 @@ function throttled(message, seconds) {
  * Issues a one-time login code to a whitelisted administrator address.
  * Unknown addresses answer the same 404 as disabled ones — no enumeration.
  */
+/** An account can authenticate only while it is neither suspended nor deleted. */
+export function isActiveAdmin(admin) {
+  return Boolean(admin) && !admin.disabled && !admin.deleted_at;
+}
+
 export async function sendAdminCode({ email, ipHash = null }) {
   const admin = adminRepo.findAdminByEmail(email);
-  if (!admin || admin.disabled) {
+  if (!isActiveAdmin(admin)) {
     throw new AppError("invalid_admin", {
       status: 404,
       message: "This email address is not an active administrator account.",
@@ -179,7 +148,7 @@ export async function sendAdminCode({ email, ipHash = null }) {
 /** Verifies a login code and marks the address verified. */
 export function verifyAdminCode({ email, code }) {
   const admin = adminRepo.findAdminByEmail(email);
-  if (!admin || admin.disabled) {
+  if (!isActiveAdmin(admin)) {
     throw new AppError("invalid_admin", {
       status: 404,
       message: "This email address is not an active administrator account.",
@@ -274,7 +243,7 @@ export async function loginWithPassword({
   // and leaked account state through response time.
   const stored = await verificationHashFor(admin);
   const verified = await verifyPassword(password, stored);
-  const ok = Boolean(admin) && !admin.disabled && verified;
+  const ok = isActiveAdmin(admin) && verified;
 
   if (!ok) {
     throw new AppError("invalid_credentials", {
@@ -292,6 +261,16 @@ export async function loginWithPassword({
     // Never the password, never its length, never a prefix.
     detail: { role: admin.role, method: "password" },
     ipHash,
+  });
+  recordSecurityEvent({
+    admin,
+    event: "login_success",
+    method: "password",
+    result: "success",
+    sessionId: sessionIdFromToken(session.token),
+    ipHash,
+    userAgent,
+    detail: { role: admin.role },
   });
   return session;
 }
@@ -321,9 +300,14 @@ export function createSession(admin, { ipHash = null, userAgent = null } = {}) {
       email: admin.email,
       displayName: admin.display_name,
       role: admin.role,
+      mustChangePassword: admin.must_change_password === 1,
     },
     expiresInSeconds: config.adminSessionTtlSeconds,
   };
+}
+
+export function sessionIdFromToken(token) {
+  return typeof token === "string" && token ? sha256(token) : null;
 }
 
 export function findSession(token) {
@@ -338,4 +322,141 @@ export function csrfMatches(session, csrfToken) {
 /** Revokes by the stored session id (the digest of the cookie token). */
 export function revokeSessionById(sessionId) {
   return adminRepo.revokeSession(sessionId);
+}
+
+/**
+ * Resets an administrator's password (used by the CLI reset path and future
+ * Owner reset flows). A successful reset always revokes every existing
+ * session for that administrator so a stolen/old session cannot survive.
+ * The scrypt hashing algorithm is unchanged; the plaintext password is never
+ * stored, returned or written to the audit log.
+ */
+export async function resetAdminPassword({
+  adminId,
+  password,
+  source = "cli",
+  actorId = null,
+  requireChange = true,
+}) {
+  const admin = adminRepo.findAdminById(adminId);
+  if (!admin || admin.deleted_at) {
+    throw new AppError("not_found", {
+      status: 404,
+      message: "Administrator not found.",
+    });
+  }
+  const problem = validatePassword(password);
+  if (problem) {
+    throw new AppError("validation_failed", {
+      status: 400,
+      message: problem,
+      fields: { password: problem },
+    });
+  }
+
+  const passwordHash = await hashPassword(password);
+  return transaction(() => {
+    adminRepo.setAdminPassword(adminId, passwordHash, {
+      mustChangePassword: Boolean(requireChange),
+    });
+    const sessionsRevoked = adminRepo.revokeSessionsForAdmin(adminId);
+    adminRepo.insertAudit({
+      adminId: actorId,
+      action: "admin_password_reset",
+      targetType: "admin",
+      targetId: String(adminId),
+      detail: { method: source, sessionsRevoked, mustChangePassword: Boolean(requireChange) },
+    });
+    recordSecurityEvent({
+      admin,
+      event: "password_reset",
+      method: "system",
+      result: "success",
+      reason: source,
+      detail: { sessionsRevoked, mustChangePassword: Boolean(requireChange) },
+    });
+    return { id: adminId, sessionsRevoked };
+  });
+}
+
+/**
+ * Self-service password change (also the forced initial-password step for a
+ * newly created or Owner-reset account). The current password must verify
+ * against the stored scrypt hash; the new password must pass the normal
+ * policy and differ from the current one. All other sessions for the account
+ * are revoked, while the current session stays usable so the freshly changed
+ * password takes effect immediately without a forced re-login.
+ */
+export async function changeAdminPassword({
+  adminId,
+  currentPassword,
+  newPassword,
+  sessionId = null,
+}) {
+  const admin = adminRepo.findAdminById(adminId);
+  if (!isActiveAdmin(admin)) {
+    throw new AppError("unauthorized", {
+      status: 401,
+      message: "Please sign in again.",
+    });
+  }
+
+  const stored = await verificationHashFor(admin);
+  const currentOk = await verifyPassword(currentPassword, stored);
+  if (!currentOk) {
+    throw new AppError("invalid_current_password", {
+      status: 400,
+      message: "The current password is not correct.",
+      fields: { currentPassword: "The current password is not correct." },
+    });
+  }
+
+  const problem = validatePassword(newPassword);
+  if (problem) {
+    throw new AppError("validation_failed", {
+      status: 400,
+      message: problem,
+      fields: { newPassword: problem },
+    });
+  }
+
+  if (await verifyPassword(newPassword, stored)) {
+    throw new AppError("password_reuse", {
+      status: 400,
+      message: "Choose a new password that is different from the current one.",
+      fields: { newPassword: "Choose a new password that is different from the current one." },
+    });
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  return transaction(() => {
+    adminRepo.setAdminPassword(adminId, passwordHash, { mustChangePassword: false });
+    const sessionsRevoked = adminRepo.revokeSessionsForAdmin(adminId, {
+      exceptSessionId: sessionId,
+    });
+    adminRepo.insertAudit({
+      adminId,
+      action: "admin_password_changed",
+      targetType: "admin",
+      targetId: String(adminId),
+      detail: { method: "self", sessionsRevoked },
+    });
+    recordSecurityEvent({
+      admin,
+      event: "password_changed",
+      method: "session",
+      result: "success",
+      detail: { sessionsRevoked },
+    });
+    return {
+      admin: {
+        id: admin.id,
+        email: admin.email,
+        displayName: admin.display_name,
+        role: admin.role,
+        mustChangePassword: false,
+      },
+      sessionsRevoked,
+    };
+  });
 }

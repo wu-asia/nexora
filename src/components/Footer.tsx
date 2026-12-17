@@ -124,7 +124,22 @@ export default function Footer() {
               </li>
               <li>
                 <Link to="/ticket" className="text-slate-400 transition-colors hover:text-brand-400">
-                  My Tickets
+                  Track a Ticket
+                </Link>
+              </li>
+              <li>
+                <Link to="/login" className="text-slate-400 transition-colors hover:text-brand-400">
+                  Sign In
+                </Link>
+              </li>
+              <li>
+                <Link to="/register" className="text-slate-400 transition-colors hover:text-brand-400">
+                  Create Account
+                </Link>
+              </li>
+              <li>
+                <Link to="/account" className="text-slate-400 transition-colors hover:text-brand-400">
+                  My Account
                 </Link>
               </li>
               <li>
@@ -154,6 +169,9 @@ export default function Footer() {
               </Link>
               <Link to="/ticket" className="transition-colors hover:text-brand-400">
                 Track a ticket
+              </Link>
+              <Link to="/login" className="transition-colors hover:text-brand-400">
+                Account sign-in
               </Link>
               <span aria-hidden="true" className="hidden h-3 w-px bg-white/15 sm:block" />
               <Link

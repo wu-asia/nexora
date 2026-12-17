@@ -8,6 +8,8 @@ import {
   getFeedbackMeta,
   getFeedbackToken,
 } from "../api/feedback";
+import { createAccountTicket } from "../api/account";
+import { useOptionalAccount } from "../context/AccountContext";
 import { useEmailVerification } from "../hooks/useEmailVerification";
 import type { VerificationState } from "../hooks/useEmailVerification";
 
@@ -17,9 +19,37 @@ vi.mock("../api/feedback", () => ({
   getFeedbackToken: vi.fn(),
 }));
 
+vi.mock("../api/account", () => ({
+  createAccountTicket: vi.fn(),
+}));
+
+vi.mock("../context/AccountContext", () => ({
+  useOptionalAccount: vi.fn(),
+}));
+
 vi.mock("../hooks/useEmailVerification", () => ({
   useEmailVerification: vi.fn(),
 }));
+
+const ADA = {
+  id: 7,
+  email: "ada@example.com",
+  displayName: "Ada Lovelace",
+  emailVerified: true,
+  createdAt: "2026-01-01 09:00:00",
+};
+
+function signedInAccount(overrides: Record<string, unknown> = {}) {
+  return {
+    user: ADA,
+    status: "authenticated" as const,
+    setSession: vi.fn(),
+    updateUser: vi.fn(),
+    refresh: vi.fn(async () => ADA),
+    logout: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
 
 const noop = vi.fn(async () => {});
 
@@ -73,6 +103,8 @@ describe("Support page", () => {
       site: { publicOrigin: "https://site.test" },
     });
     vi.mocked(createTicket).mockReset();
+    vi.mocked(createAccountTicket).mockReset();
+    vi.mocked(useOptionalAccount).mockReturnValue(null);
     vi.mocked(useEmailVerification).mockReturnValue(makeVerification());
   });
 
@@ -216,5 +248,95 @@ describe("Support page", () => {
     expect(screen.getByLabelText(/^Description/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Verify email to submit/ })).toBeInTheDocument();
     expect(screen.getByText("Create a ticket")).toBeInTheDocument();
+  });
+
+  it("lets a signed-in user submit directly without email or verification", async () => {
+    const requestCode = vi.fn(async () => {});
+    vi.mocked(useEmailVerification).mockReturnValue(makeVerification({ requestCode }));
+    vi.mocked(useOptionalAccount).mockReturnValue(signedInAccount());
+    vi.mocked(createAccountTicket).mockResolvedValue({
+      ok: true,
+      reference: "NX-USER1234",
+      accessToken: "account-access-token",
+      ticket: {
+        reference: "NX-USER1234",
+        type: "bug",
+        title: "Export button broken",
+        status: "new",
+        createdAt: "2026-12-16 10:00:00",
+        updatedAt: "2026-12-16 10:00:00",
+        isAnonymous: false,
+      },
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Support />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText(/Signed in as/)).toBeInTheDocument();
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Email address/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Verify email to submit/ })
+    ).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText(/^Category/), "bug");
+    await user.type(screen.getByLabelText(/^Subject/), "Export button broken");
+    await user.type(
+      screen.getByLabelText(/^Description/),
+      "Clicking export on the reports page produces no file at all."
+    );
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
+
+    expect(await screen.findByText("Ticket created")).toBeInTheDocument();
+    expect(screen.getByText("NX-USER1234")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View my ticket/ })).toHaveAttribute(
+      "href",
+      "/account/tickets/NX-USER1234"
+    );
+    expect(createAccountTicket).toHaveBeenCalledWith({
+      type: "bug",
+      title: "Export button broken",
+      description: "Clicking export on the reports page produces no file at all.",
+      name: undefined,
+    });
+    expect(createTicket).not.toHaveBeenCalled();
+    expect(requestCode).not.toHaveBeenCalled();
+  });
+
+  it("tells a signed-in user when their session expired before submitting", async () => {
+    const refresh = vi.fn(async () => null);
+    vi.mocked(useOptionalAccount).mockReturnValue(signedInAccount({ refresh }));
+    vi.mocked(createAccountTicket).mockResolvedValue({
+      ok: false,
+      code: "unauthorized",
+      status: 401,
+      message: "Please sign in to your account.",
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Support />
+      </MemoryRouter>
+    );
+
+    await user.selectOptions(screen.getByLabelText(/^Category/), "bug");
+    await user.type(screen.getByLabelText(/^Subject/), "Export button broken");
+    await user.type(
+      screen.getByLabelText(/^Description/),
+      "Clicking export on the reports page produces no file at all."
+    );
+    await user.click(screen.getByRole("button", { name: /Submit ticket/ }));
+
+    expect(
+      await screen.findByText(/Your session has expired/i)
+    ).toBeInTheDocument();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(createTicket).not.toHaveBeenCalled();
+    expect(screen.queryByText("Ticket created")).not.toBeInTheDocument();
   });
 });

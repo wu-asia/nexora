@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 /**
- * Sets (or resets) an administrator password and adds the address to the
- * allow-list when it is not there yet.
+ * Sets (or resets) an ordinary administrator's password, adding the address as
+ * an admin-only account when it is not there yet.
  *
- *   npm run admin:password -- nexoranta@gmail.com
- *   NEXORA_ADMIN_PASSWORD='…' npm run admin:password -- nexoranta@gmail.com --username nexoranta
+ *   npm run admin:password -- agent@example.com
+ *   NEXORA_ADMIN_PASSWORD='…' npm run admin:password -- agent@example.com --username agent
+ *
+ * This script NEVER creates or promotes an Owner (not even for the first
+ * account, and not by email match). Use `npm run admin:bootstrap-owner` for
+ * the explicit, one-time Owner bootstrap/recovery procedure.
  *
  * Where the password comes from:
  *   1. the NEXORA_ADMIN_PASSWORD environment variable, or
@@ -14,6 +18,8 @@
  * systems) and never written anywhere in plaintext: only the scrypt hash
  * reaches the database, and nothing is printed back.
  *
+ * Resetting an existing administrator's password revokes every existing
+ * session for that account (except when one-time creation has no sessions).
  * The account keeps working with the emailed sign-in code; this only adds a
  * second, password-based way in. Run it from the `backend/` directory so the
  * relative DB_PATH in `.env` resolves to the database you expect.
@@ -25,6 +31,7 @@ import { getDb, closeDb } from "../src/database/index.js";
 import * as adminRepo from "../src/repositories/admins.js";
 import { hashPassword } from "../src/utils/password.js";
 import { validatePassword, validateUsername } from "../src/utils/credentials.js";
+import { resetAdminPassword } from "../src/services/adminAuth.js";
 
 function usage(message) {
   if (message) console.error(`[admin:password] ${message}`);
@@ -34,6 +41,8 @@ function usage(message) {
       "",
       "The password is read from NEXORA_ADMIN_PASSWORD, or prompted for when",
       "stdin is a terminal. It is never accepted as a command-line argument.",
+      "New accounts are created with role 'admin' only; create the first Owner",
+      "explicitly with: npm run admin:bootstrap-owner -- <email>",
     ].join("\n")
   );
 }
@@ -100,14 +109,6 @@ async function readPassword() {
   return first;
 }
 
-/** `owner` for the configured owner address, otherwise `admin`. */
-function roleFor(email, existing, adminCount) {
-  if (existing) return existing.role;
-  if (adminCount === 0) return "owner";
-  if (email === config.adminOwnerEmail) return "owner";
-  return "admin";
-}
-
 function defaultUsername(email) {
   const local = String(email).split("@")[0] || "";
   const cleaned = local.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 40);
@@ -140,7 +141,6 @@ async function main() {
   }
 
   getDb();
-  const adminCount = adminRepo.countAdmins();
   const existing = adminRepo.findAdminByEmail(email);
 
   let username = args.username || existing?.username || defaultUsername(email);
@@ -160,39 +160,50 @@ async function main() {
     return;
   }
 
-  const passwordHash = await hashPassword(password);
   let adminId;
   let created = false;
+  let sessionsRevoked = 0;
 
   if (existing) {
     adminId = existing.id;
-    adminRepo.setAdminPassword(adminId, passwordHash);
+    // Password reset path: scrypt hash update + revoke all existing sessions.
+    const result = await resetAdminPassword({ adminId, password, source: "cli" });
+    sessionsRevoked = result.sessionsRevoked;
   } else {
+    // New accounts created here are ALWAYS ordinary admins. Owners are created
+    // only through the deliberate bootstrap procedure.
+    const passwordHash = await hashPassword(password);
     adminId = adminRepo.insertAdminByEmail({
       email,
       username,
       displayName: args.displayName,
-      role: roleFor(email, null, adminCount),
+      role: "admin",
       passwordHash,
+      // A CLI-provisioned initial password follows the same forced-change
+      // rule as an Owner-created account.
+      mustChangePassword: true,
     });
     created = true;
+    adminRepo.insertAudit({
+      adminId,
+      action: "admin_password_created",
+      targetType: "admin",
+      targetId: String(adminId),
+      detail: { email, created: true, method: "cli", mustChangePassword: true },
+    });
   }
 
   const row = adminRepo.findAdminById(adminId);
-  adminRepo.insertAudit({
-    adminId,
-    action: created ? "admin_password_created" : "admin_password_reset",
-    targetType: "admin",
-    targetId: String(adminId),
-    detail: { email, created, method: "cli" },
-  });
 
   console.log("[admin:password] done");
   console.log(`  email:     ${row.email}`);
   console.log(`  username:  ${row.username}`);
   console.log(`  role:      ${row.role}`);
-  console.log(`  account:   ${created ? "created" : "updated"}`);
+  console.log(`  account:   ${created ? "created (role admin)" : "updated"}`);
   console.log(`  password:  set (not shown, stored as a scrypt hash)`);
+  if (!created) {
+    console.log(`  sessions:  ${sessionsRevoked} existing session(s) revoked`);
+  }
   console.log(`  database:  ${config.dbPath}`);
 }
 

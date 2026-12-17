@@ -54,6 +54,36 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    version: 6,
+    file: "006_user_accounts.sql",
+    name: "registered user accounts",
+  },
+  {
+    version: 7,
+    file: "007_email_domain_allowlist.sql",
+    name: "email domain allowlist",
+  },
+  {
+    version: 8,
+    file: "008_admin_lifecycle.sql",
+    name: "administrator account lifecycle",
+  },
+  {
+    version: 9,
+    file: "009_admin_permissions.sql",
+    name: "fine-grained administrator permissions",
+  },
+  {
+    version: 10,
+    file: "010_admin_audit_sessions.sql",
+    name: "admin login history, audit snapshots and session indexes",
+  },
+  {
+    version: 11,
+    file: "011_admin_impersonation.sql",
+    name: "secure admin impersonation sessions and audit context",
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -165,8 +195,13 @@ export function inspectSchema() {
   const expected = [
     "administrators",
     "admin_audit_log",
+    "admin_impersonations",
     "admin_login_codes",
+    "admin_login_history",
+    "admin_permissions",
+    "admin_permission_grants",
     "admin_sessions",
+    "email_domain_allowlist",
     "email_policy",
     "email_policy_overrides",
     "email_send_log",
@@ -174,6 +209,11 @@ export function inspectSchema() {
     "feedback",
     "feedback_events",
     "feedback_replies",
+    "user_email_codes",
+    "user_email_send_log",
+    "user_events",
+    "user_sessions",
+    "users",
   ];
 
   const tables = database

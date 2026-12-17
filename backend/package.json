@@ -14,7 +14,8 @@
     "test:drivers": "node --test test/driver-*.test.js",
     "db:init": "node scripts/db-init.js",
     "db:check": "node scripts/db-init.js --check",
-    "admin:password": "node scripts/set-admin-password.js"
+    "admin:password": "node scripts/set-admin-password.js",
+    "admin:bootstrap-owner": "node scripts/bootstrap-owner.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

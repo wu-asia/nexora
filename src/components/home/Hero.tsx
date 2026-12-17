@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ArrowRight, LifeBuoy, Mail, Search, Sparkles } from "lucide-react";
+import { ArrowRight, LifeBuoy, LogIn, Mail, Search, Sparkles, UserPlus } from "lucide-react";
 
 export default function Hero() {
   return (
@@ -46,7 +46,8 @@ export default function Hero() {
           </Link>
         </div>
 
-        {/* Support shortcuts — always visible without scrolling on mobile */}
+        {/* Support shortcuts — always visible without scrolling on mobile.
+            Guests can submit or track without an account; accounts are optional. */}
         <p
           className="reveal mt-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-slate-400"
           data-reveal-delay="400"
@@ -68,6 +69,31 @@ export default function Hero() {
           >
             <Search className="h-3.5 w-3.5" />
             Track a ticket
+          </Link>
+        </p>
+
+        {/* Account shortcuts — optional path; guest support stays available above */}
+        <p
+          className="reveal mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-slate-400"
+          data-reveal-delay="450"
+        >
+          <span>Have an account?</span>
+          <Link
+            to="/register"
+            className="inline-flex items-center gap-1 font-semibold text-accent-300 underline-offset-4 transition-colors hover:text-accent-200 hover:underline"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            Create an account
+          </Link>
+          <span aria-hidden="true" className="text-white/25">
+            ·
+          </span>
+          <Link
+            to="/login"
+            className="inline-flex items-center gap-1 font-semibold text-accent-300 underline-offset-4 transition-colors hover:text-accent-200 hover:underline"
+          >
+            <LogIn className="h-3.5 w-3.5" />
+            Sign in
           </Link>
         </p>
 

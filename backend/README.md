@@ -85,9 +85,12 @@ instead.
 | `GET /api/admin/messages/:id` | Bearer | Full message |
 | `PATCH /api/admin/messages/:id` | Bearer | Update `status` (new / read / archived) |
 
-These routes answer `503` when `ADMIN_TOKEN` is empty — they never run
-unauthenticated. They are kept as a break-glass channel; the console below is
-the normal path.
+These routes answer `503` unless BOTH `ADMIN_TOKEN` is non-empty and
+`ADMIN_TOKEN_ENABLED=true` (disabled by default). They are a legacy
+contact-message-only channel: the token carries no administrator database
+identity, role or Owner authority, is never accepted by `/api/admin/auth/*` or
+`/api/admin/console/*`, and cannot bypass CSRF/Origin checks. The console below
+is the only administrative path; recovery is the explicit Owner bootstrap CLI.
 
 ### Admin console (session-based)
 
@@ -95,23 +98,31 @@ the normal path.
 |---|---|---|
 | `POST /api/admin/auth/send-code` | whitelisted email | One-time 6-digit login code |
 | `POST /api/admin/auth/verify-code` | code | Consume code, create session + CSRF token |
+| `POST /api/admin/auth/password` | whitelisted email | Password sign-in (where a password exists) |
 | `GET /api/admin/auth/me` | session | Current identity and permissions |
+| `POST /api/admin/auth/change-password` | session + CSRF | Self password change / forced initial-password change |
 | `POST /api/admin/auth/logout` | session + CSRF | Revoke session |
-| `GET /api/admin/console/dashboard` | session | Ticket/mail aggregates, recent activity |
-| `GET /api/admin/console/tickets` | session | List/filter/search tickets |
-| `GET /api/admin/console/tickets/:reference` | session | Detail incl. internal notes |
-| `POST /api/admin/console/tickets/:reference/reply` | session + CSRF | Public reply or internal note |
-| `PATCH /api/admin/console/tickets/:reference/status` | session + CSRF | Guarded status transition |
-| `POST /api/admin/console/tickets/:reference/reopen` | session + CSRF | Reopen a closed ticket |
-| `GET /api/admin/console/users`, `GET /api/admin/console/users/:email/history` | session | Aggregate contact data |
-| `GET /api/admin/console/mail` | session | Policy, overrides, send ledger |
-| `PATCH /api/admin/console/mail/policy` | **Owner** + CSRF | Update sending policy |
-| `PUT/DELETE /api/admin/console/mail/overrides` | **Owner** + CSRF | Per-address exceptions |
-| `GET /api/admin/console/admins` | **Owner** | Administrator list |
-| `POST /api/admin/console/admins` | **Owner** + CSRF | Add administrator email |
-| `PATCH /api/admin/console/admins/:id/role` | **Owner** + CSRF | Change role, revoke sessions |
-| `DELETE /api/admin/console/admins/:id` | **Owner** + CSRF | Delete administrator |
-| `GET /api/admin/console/audit` | **Owner** | Privileged-action log |
+| `GET /api/admin/console/me` | session | Identity + live effective permission keys |
+| `GET /api/admin/console/dashboard` | `dashboard.view` | Ticket/mail aggregates, recent activity |
+| `GET /api/admin/console/tickets[/:reference]` | `tickets.view` | List/filter/search tickets, detail incl. internal notes |
+| `POST /api/admin/console/tickets/:reference/reply` | `tickets.reply` / `tickets.note` + CSRF | Public reply or internal note |
+| `PATCH /api/admin/console/tickets/:reference/status` | `tickets.close` + CSRF | Guarded status transition |
+| `POST /api/admin/console/tickets/:reference/reopen` | `tickets.close` + CSRF | Reopen a closed ticket |
+| `GET /api/admin/console/users`, `GET /api/admin/console/users/:email/history` | `users.view` | Aggregate contact data |
+| `GET /api/admin/console/mail` | `mail.view` | Policy, overrides, send ledger |
+| `PATCH /api/admin/console/mail/policy`, `PUT/DELETE /mail/overrides` | **Owner** (`mail.manage`) + CSRF | System-wide mail policy |
+| `GET /api/admin/console/admins[/:id]` | `admins.view` | Administrator list / account detail |
+| `GET /api/admin/console/admins/:id/permissions` | **Owner** + session | View an Admin's grants + permission catalogue |
+| `PUT /api/admin/console/admins/:id/permissions` | **Owner** + CSRF | Atomically grant/revoke an Admin's permissions |
+| `POST /api/admin/console/admins` | **Owner** (`admins.manage`) + CSRF | Create ordinary Admin with initial password (shown once) |
+| `POST /api/admin/console/admins/:id/password` | **Owner** (`admins.manage`) + CSRF | Reset Admin password, revoke sessions, force change |
+| `PATCH /api/admin/console/admins/:id/status` | **Owner** (`admins.manage`) + CSRF | Suspend / restore Admin |
+| `POST /api/admin/console/admins/:id/sessions/revoke` | **Owner** (`admins.sessions.revoke`) + CSRF | Revoke all active sessions of an Admin |
+| `PATCH /api/admin/console/admins/:id/role` | **Owner** (`admins.manage`) + CSRF | Change role, revoke sessions |
+| `DELETE /api/admin/console/admins/:id` | **Owner** (`admins.manage`) + CSRF | Soft-delete Admin (history preserved) |
+| `GET /api/admin/console/email-domains` | `email_domains.view` | Read the registration domain allowlist |
+| `POST/DELETE /api/admin/console/email-domains` | **Owner** (`email_domains.manage`) + CSRF | Add/remove allowlisted domains |
+| `GET /api/admin/console/audit` | `audit.view` | Privileged-action log |
 
 **Authentication.** Only addresses present in `administrators.email` can
 request a code. Codes live in `admin_login_codes` with a distinct hash domain;
@@ -122,20 +133,52 @@ scoped to `/api/admin`. Idle expiry is extended on use, absolute expiry is not.
 Every cookie-authenticated write requires `X-CSRF-Token` and an allowed Origin.
 Logout revokes the row; role changes revoke all sessions for that admin.
 
-**Permissions.** Owner: all data, mail policy, administrator whitelist, audit
-log. Admin: tickets (reply/note/status), user views and mail read-only.
-The last active owner cannot be demoted or deleted; self-demotion and
-self-deletion are refused. All role/policy/ticket mutations write an audit row;
-no code, token or API key is ever stored in audit metadata.
+**Permissions (Phase 3).** Every console route checks a fixed server-side key
+via `requirePermission`; `GET /console/me` returns the live effective key list.
+Owner holds every key by role alone (no grant rows). Ordinary Admins receive a
+narrow, enumerated baseline (`dashboard.view`, `tickets.view/reply/note/close`,
+`users.view`, `mail.view`, `email_domains.view`); all other operations are
+denied until an Owner grants them. `tickets.manage` implies the other ticket
+keys. Keys marked Owner-only (`mail.manage`, `email_domains.manage`,
+`admins.manage`, `admins.sessions.revoke`, `audit.export`) can never be granted,
+even if a grant row is inserted manually. The Owner can view and replace an
+ordinary Admin's grants through `/console/admins/:id/permissions`; changes are
+read from the database on every request and take effect immediately. Only Owner
+routes can create admins (always role `admin`, with an Owner-chosen initial
+password stored only as a scrypt hash), reset passwords, suspend/restore,
+revoke sessions or soft-delete accounts; Owner accounts are protected from
+those lifecycle operations. Newly created or Owner-reset
+accounts carry `must_change_password` and are restricted to `/auth/me`,
+`/auth/change-password` and `/auth/logout` — for both password and email-code
+sign-in — until the password is changed. The last active owner cannot be
+demoted or deleted; self-demotion and self-deletion are refused. All
+role/policy/ticket mutations write an audit row; no code, token or API key is
+ever stored in audit metadata.
 
 **Email policy.** Migration 004 seeds defaults of 3 sends/address/day, 300 s
 cooldown, 10 sends/IP/hour, no global cap and sending enabled. Policy is read
 from SQLite on every send, so Owner changes take effect without a restart.
 Per-address overrides can raise the daily cap (`NULL` = unlimited) or shorten
 the cooldown (`NULL` = use the global value); the IP limiter and global pause
-are never overridden. `ADMIN_OWNER_EMAIL` is seeded with an unlimited
-per-address exception at boot, as previously requested for
-`nexoranta@gmail.com`.
+are never overridden. The old automatic `ADMIN_OWNER_EMAIL` seeding and
+exception are retired: no Owner is created on startup. Existing override rows
+in an already-initialized database remain in effect, and operators can add or
+remove per-address exceptions through the Owner-only override routes.
+
+**Owner bootstrap.** Startup never creates or promotes an Owner. Use the
+explicit, one-time CLI (never run automatically; refuses if an Owner already
+exists unless the explicit recovery confirmation phrase is supplied):
+
+```bash
+cd backend
+npm run admin:bootstrap-owner -- owner@example.com
+# recovery of an existing Owner (resets password + revokes sessions):
+NEXORA_OWNER_RECOVERY_CONFIRM=BOOTSTRAP-OWNER-RECOVERY \
+  npm run admin:bootstrap-owner -- owner@example.com --recovery
+```
+
+`npm run admin:password` creates/modifies ordinary admin accounts only — it
+never promotes the first account or an email match to Owner.
 
 ## Local development
 
@@ -145,7 +188,7 @@ npm install
 cp .env.example .env      # then fill in real secrets
 npm run db:init           # create / upgrade the database
 npm run dev               # http://localhost:3000
-npm test                  # 267 tests (latest run: 267 pass, 0 fail)
+npm test                  # full backend suite (node --test)
 ```
 
 Other scripts:
@@ -172,8 +215,8 @@ All values come from `backend/.env` (never committed). See `.env.example`.
 | `ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated CORS allow-list, no trailing slash |
 | `IP_SALT` | — | Salt for IP hashing (required, ≥16 chars) |
 | `FORM_SECRET` | — | HMAC key for form tokens (required, ≥16 chars) |
-| `ADMIN_TOKEN` | empty | Empty disables legacy bearer admin routes |
-| `ADMIN_OWNER_EMAIL` | `nexoranta@gmail.com` | Seeded owner + per-address sending exception |
+| `ADMIN_TOKEN` | empty | Legacy `/api/admin/messages` bearer token (non-console) |
+| `ADMIN_TOKEN_ENABLED` | `false` | Must be `true` (with a token) to enable the legacy channel |
 | `ADMIN_SESSION_TTL_SECONDS` | `43200` | Idle session lifetime |
 | `ADMIN_SESSION_MAX_TTL_SECONDS` | `604800` | Absolute session lifetime |
 | `ADMIN_COOKIE_NAME` | `nexora_admin` | HttpOnly session cookie |
@@ -206,11 +249,11 @@ current key is restricted to sending only, so domain/status lookups return 401.
 
 ### Verification email domain whitelist
 
-Only mainstream providers are allowed, to avoid quota abuse and improve
-deliverability. The exact list is the single source of truth in
-`src/config/emailDomains.js` (19 international + 12 Chinese domains).
-Matching is exact: `gmail.com` does not allow `mail.gmail.com`.
-Unsupported domains return `EMAIL_DOMAIN_NOT_SUPPORTED` with a Chinese message.
+The migration seeded allowlist lives in the `email_domain_allowlist` table
+(managed by an Owner at `/admin/settings/email-domains`). The original 31
+domains remain in `src/config/emailDomains.js` only as a historical reference
+and test fixture. Matching is exact: `gmail.com` does not allow
+`mail.gmail.com`. Unsupported domains return `EMAIL_DOMAIN_NOT_SUPPORTED`.
 
 ## Deploy to the InstaBox sandbox
 
@@ -280,6 +323,13 @@ SQLite `PRAGMA user_version`:
 | 2 | `002_feedback.sql` | Admin accounts/sessions/audit, tickets, replies, status events |
 | 3 | `003_email_verification.sql` | Hashed verification codes, send ledger |
 | 4 | `004_admin_console.sql` | Admin email identities, CSRF/revocation columns, admin login codes, email policy + overrides |
+| 5 | `005_username_unique.sql` | Case-insensitive unique index on administrator usernames |
+| 6 | `006_user_accounts.sql` | Registered users, user sessions, email codes/send ledger and ticket ownership |
+| 7 | `007_email_domain_allowlist.sql` | Database-backed registration email-domain allowlist (seeded from the legacy list) |
+| 8 | `008_admin_lifecycle.sql` | Forced password change, password timestamps and soft delete |
+| 9 | `009_admin_permissions.sql` | Permission catalogue and per-Admin grants |
+| 10 | `010_admin_audit_sessions.sql` | Audit identity snapshots, login history and session indexes |
+| 11 | `011_admin_impersonation.sql` | Owner impersonation sessions, audit context and capability |
 
 Migration 004 uses `ALTER TABLE ... ADD COLUMN`, `CREATE TABLE IF NOT EXISTS` and
 `INSERT OR IGNORE`, and runs once under the `user_version` transaction guard.

@@ -13,7 +13,7 @@
 
 import { config, isEmailSendingConfigured } from "../config/index.js";
 import { isValidEmail, normalizeEmail } from "../utils/validation.js";
-import { isSupportedEmailDomain } from "../utils/emailDomain.js";
+import { isEmailDomainAllowed } from "../services/emailAllowlist.js";
 import { hashIp } from "../utils/token.js";
 import { AppError } from "../utils/errors.js";
 import {
@@ -44,7 +44,7 @@ function requireSupportedEmail(raw) {
 
   const email = normalizeEmail(raw);
 
-  if (!isSupportedEmailDomain(email)) {
+  if (!isEmailDomainAllowed(email)) {
     throw new AppError(EMAIL_DOMAIN_UNSUPPORTED.code, {
       status: 400,
       message: EMAIL_DOMAIN_UNSUPPORTED.message,

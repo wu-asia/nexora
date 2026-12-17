@@ -28,8 +28,16 @@ export default function AdminLogin() {
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
 
-  function finish(result: { ok: true; csrfToken?: string }) {
+  function finish(result: {
+    ok: true;
+    csrfToken?: string;
+    admin?: { mustChangePassword?: boolean };
+  }) {
     if (result.csrfToken) setCsrfToken(result.csrfToken);
+    if (result.admin?.mustChangePassword) {
+      navigate("/admin/change-password", { replace: true });
+      return;
+    }
     navigate("/admin", { replace: true });
   }
 

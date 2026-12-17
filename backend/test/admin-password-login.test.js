@@ -63,7 +63,18 @@ test.before(async () => {
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 
-  const owner = adminRepo.findAdminByEmail("owner@example.test");
+  // Startup no longer seeds the Owner; create one explicitly for the password
+  // sign-in tests (mirrors the bootstrap-owned account shape).
+  let owner = adminRepo.findAdminByEmail("owner@example.test");
+  if (!owner) {
+    const id = adminRepo.insertAdminByEmail({
+      email: "owner@example.test",
+      displayName: "Owner",
+      role: "owner",
+      passwordHash: `random$${"a".repeat(64)}`,
+    });
+    owner = adminRepo.findAdminById(id);
+  }
   adminRepo.setAdminPassword(owner.id, await hashPassword(PASSWORD));
   await seedAdmin({ email: "second@example.test", password: OTHER_PASSWORD });
   await seedAdmin({ email: "disabled@example.test", password: OTHER_PASSWORD, disabled: true });
@@ -90,7 +101,7 @@ function cookieFrom(res) {
   return value ? value.split(";")[0] : "";
 }
 
-test("the configured owner is on the allow-list but starts without a password path", () => {
+test("an explicitly created owner account exists with role owner", () => {
   const row = getDb()
     .prepare("SELECT * FROM administrators WHERE email = ?")
     .get("owner@example.test");

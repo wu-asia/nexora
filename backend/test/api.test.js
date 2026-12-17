@@ -16,6 +16,9 @@ process.env.DB_PATH = path.join(tmpDir, "test.db");
 process.env.IP_SALT = "test-salt-value-long-enough";
 process.env.FORM_SECRET = "test-form-secret-long-enough";
 process.env.ADMIN_TOKEN = "test-admin-token";
+// The legacy contact-message channel is disabled by default; this suite
+// explicitly opts in to cover that backwards-compatible bearer-only surface.
+process.env.ADMIN_TOKEN_ENABLED = "true";
 process.env.ALLOWED_ORIGINS = "http://localhost:5173";
 process.env.MIN_SUBMIT_SECONDS = "0";
 process.env.MAX_FORM_AGE_SECONDS = "3600";

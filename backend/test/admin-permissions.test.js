@@ -14,7 +14,9 @@ process.env.DB_PATH = path.join(tmpDir, "roles.db");
 process.env.IP_SALT = "test-salt-value-long-enough";
 process.env.FORM_SECRET = "test-form-secret-long-enough";
 process.env.ADMIN_TOKEN = "break-glass-token-for-tests";
-process.env.ADMIN_OWNER_EMAIL = "owner@example.test";
+// Explicitly enabled legacy contact-message bearer channel: it must still
+// never be accepted as a console administrator identity.
+process.env.ADMIN_TOKEN_ENABLED = "true";
 process.env.LOG_LEVEL = "error";
 
 const { createApp } = await import("../src/app.js");
@@ -78,7 +80,9 @@ test("an admin role cannot manage administrators", async () => {
   assert.equal(me.status, 200);
   const body = await me.json();
   assert.equal(body.admin.role, "admin");
-  assert.deepEqual(body.permissions.admins, []);
+  assert.ok(Array.isArray(body.permissions));
+  assert.ok(!body.permissions.includes("admins.view"));
+  assert.ok(body.permissions.includes("tickets.view"));
 
   const admins = await get("/api/admin/console/admins", { Cookie: cookie });
   assert.equal(admins.status, 403);
@@ -91,18 +95,53 @@ test("an owner role receives owner capabilities", async () => {
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.admin.role, "owner");
-  assert.ok(body.permissions.admins.includes("write"));
-  assert.ok(body.permissions.audit.includes("read"));
+  assert.ok(Array.isArray(body.permissions));
+  assert.ok(body.permissions.includes("admins.manage"));
+  assert.ok(body.permissions.includes("audit.view"));
 });
 
-test("the legacy break-glass token is owner-equivalent but has no cookie", async () => {
-  const res = await get("/api/admin/console/me", {
+test("the legacy ADMIN_TOKEN cannot obtain any console or auth principal", async () => {
+  const auth = "Bearer break-glass-token-for-tests";
+
+  for (const pathname of ["/api/admin/auth/me", "/api/admin/console/me"]) {
+    const res = await get(pathname, { Authorization: auth });
+    assert.equal(res.status, 401, `${pathname} accepted the legacy token`);
+    assert.equal((await res.json()).error, "unauthorized");
+  }
+});
+
+test("the legacy ADMIN_TOKEN cannot reach Owner-only console routes", async () => {
+  const auth = "Bearer break-glass-token-for-tests";
+
+  for (const pathname of [
+    "/api/admin/console/admins",
+    "/api/admin/console/audit",
+    "/api/admin/console/email-domains",
+    "/api/admin/console/tickets",
+  ]) {
+    const res = await get(pathname, { Authorization: auth });
+    assert.equal(res.status, 401, `${pathname} accepted the legacy token`);
+  }
+
+  const write = await fetch(`${baseUrl}/api/admin/console/email-domains`, {
+    method: "POST",
+    headers: { Authorization: auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ domain: "bearer.test" }),
+  });
+  assert.equal(write.status, 401);
+  assert.equal((await write.json()).error, "unauthorized");
+});
+
+test("the legacy token only serves the legacy contact-message routes", async () => {
+  const denied = await get("/api/admin/messages");
+  assert.equal(denied.status, 401);
+
+  const allowed = await get("/api/admin/messages", {
     Authorization: "Bearer break-glass-token-for-tests",
   });
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.admin.auth, "bearer");
-  assert.equal(body.admin.role, "owner");
+  assert.equal(allowed.status, 200);
+  const body = await allowed.json();
+  assert.equal(body.ok, true);
 });
 
 test("a disabled administrator session is rejected", async () => {

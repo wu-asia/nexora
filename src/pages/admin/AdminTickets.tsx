@@ -12,6 +12,21 @@ import {
 const STATUSES = ["new", "open", "waiting", "resolved", "closed"];
 const TYPES = ["bug", "feature", "question", "other"];
 
+/** Registered account display name when present, else the submitted name. */
+function customerName(ticket: {
+  userDisplayName?: string | null;
+  submitterName?: string | null;
+  submitter_name?: string | null;
+}): string | null {
+  const name = (
+    ticket.userDisplayName ||
+    ticket.submitterName ||
+    ticket.submitter_name ||
+    ""
+  ).trim();
+  return name || null;
+}
+
 export default function AdminTickets() {
   const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [filters, setFilters] = useState({ status: "", type: "", search: "" });
@@ -89,6 +104,8 @@ export default function AdminTickets() {
     }
   }
 
+  const detailName = detail ? customerName(detail) : null;
+
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold">Tickets</h1>
@@ -130,23 +147,27 @@ export default function AdminTickets() {
             <p className="p-5 text-sm text-slate-400">No tickets match these filters.</p>
           ) : (
             <ul className="divide-y divide-slate-800">
-              {tickets.map((ticket) => (
-                <li key={ticket.reference}>
-                  <button
-                    type="button"
-                    onClick={() => open(ticket.reference)}
-                    className={`w-full p-4 text-left hover:bg-slate-800 ${selected === ticket.reference ? "bg-slate-800" : ""}`}
-                  >
-                    <div className="flex justify-between gap-2 text-sm">
-                      <span className="font-medium">{ticket.title}</span>
-                      <span className="shrink-0 text-xs text-brand-300">{ticket.status}</span>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-400">
-                      {ticket.reference} · {ticket.contact_email || "Anonymous"} · {ticket.updated_at}
-                    </p>
-                  </button>
-                </li>
-              ))}
+              {tickets.map((ticket) => {
+                const name = customerName(ticket);
+                return (
+                  <li key={ticket.reference}>
+                    <button
+                      type="button"
+                      onClick={() => open(ticket.reference)}
+                      className={`w-full p-4 text-left hover:bg-slate-800 ${selected === ticket.reference ? "bg-slate-800" : ""}`}
+                    >
+                      <div className="flex justify-between gap-2 text-sm">
+                        <span className="font-medium">{ticket.title}</span>
+                        <span className="shrink-0 text-xs text-brand-300">{ticket.status}</span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-400">
+                        {ticket.reference} · {ticket.isRegisteredUser ? "Registered user" : "Guest"}
+                        {name ? ` · ${name}` : ""} · {ticket.contact_email || "Anonymous"} · {ticket.updated_at}
+                      </p>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -159,7 +180,15 @@ export default function AdminTickets() {
               <div>
                 <h2 className="text-lg font-semibold">{detail.title}</h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  {detail.reference} · {detail.type} · {detail.status} · Created {detail.createdAt}
+                  {detail.reference} · {detail.type} · {detail.status} ·{" "}
+                  {detail.isRegisteredUser ? "Registered user" : "Guest ticket"}
+                </p>
+                <p className="mt-1 text-xs text-slate-400">
+                  Customer: {detail.contactEmail || "Anonymous"}
+                  {detailName ? ` · Name: ${detailName}` : ""}
+                </p>
+                <p className="mt-1 text-xs text-slate-400">
+                  Created {detail.createdAt} · Updated {detail.updatedAt}
                 </p>
               </div>
               <div className="rounded-lg bg-slate-800/60 p-3 text-sm">

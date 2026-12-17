@@ -111,7 +111,7 @@ test("a case-only duplicate stops the migration without changing data", async (t
   assert.equal(after.indexes.includes("idx_admin_username_nocase"), false);
 });
 
-test("a clean database migrates to version 5 and gains the NOCASE index", async (t) => {
+test("a clean database migrates to the latest version and gains the NOCASE index", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nexora-mig5-clean-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const dbPath = path.join(dir, "clean.db");
@@ -125,10 +125,10 @@ test("a clean database migrates to version 5 and gains the NOCASE index", async 
     .split(/\r?\n/)
     .filter((line) => line.startsWith("{"))
     .at(-1);
-  assert.deepEqual(JSON.parse(json), { version: 5, ok: true });
+  assert.deepEqual(JSON.parse(json), { version: 11, ok: true });
 
   const after = await readState(dbPath);
-  assert.equal(after.version, 5);
+  assert.equal(after.version, 11);
   assert.deepEqual(after.usernames, ["Alex", "alex_2"], "casing is preserved");
   assert.ok(after.indexes.includes("idx_admin_username_nocase"));
 });

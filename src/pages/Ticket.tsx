@@ -347,6 +347,17 @@ export default function Ticket() {
                       Submit a new ticket
                     </Link>
                   </p>
+                  <p className="mt-3 text-center text-xs leading-relaxed text-slate-500">
+                    Signed in?{" "}
+                    <Link to="/account/tickets" className="font-semibold text-brand-600 hover:underline">
+                      Open your account tickets
+                    </Link>{" "}
+                    or{" "}
+                    <Link to="/login" className="font-semibold text-brand-600 hover:underline">
+                      sign in
+                    </Link>{" "}
+                    to see every ticket you submitted while signed in.
+                  </p>
                 </div>
               )}
 
