@@ -30,6 +30,21 @@ export function createApp() {
   app.disable("x-powered-by");
   app.set("etag", false);
 
+  // A reverse proxy in front of this app percent-encodes hyphens in proxied
+  // paths (`-` -> `%2D`), which makes Express route matching miss hyphenated
+  // endpoints such as `/api/auth/verify-email` and
+  // `/api/admin/auth/change-password`. Decode only `%2D` in the path portion
+  // before routing; query strings and req.originalUrl stay untouched.
+  app.use((req, _res, next) => {
+    if (typeof req.url === "string" && /%2d/i.test(req.url)) {
+      const queryAt = req.url.indexOf("?");
+      const pathname = queryAt === -1 ? req.url : req.url.slice(0, queryAt);
+      const search = queryAt === -1 ? "" : req.url.slice(queryAt);
+      req.url = pathname.replace(/%2d/gi, "-") + search;
+    }
+    return next();
+  });
+
   // --- Cross-cutting headers ---
   app.use(securityHeaders);
   app.use(corsMiddleware());
