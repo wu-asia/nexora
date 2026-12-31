@@ -201,7 +201,11 @@ export const config = {
   // Short TTL is a safety net; owner/admin writes invalidate the cache eagerly.
   aiConfigCacheTtlMs: int("AI_CONFIG_CACHE_TTL_MS", 2000, { min: 100, max: 60000 }),
   aiGatewayMaxRetries: int("AI_GATEWAY_MAX_RETRIES", 1, { min: 0, max: 5 }),
-  aiGatewayTotalTimeoutMs: int("AI_GATEWAY_TOTAL_TIMEOUT_MS", 60000, {
+  // 90s: deepseek-flash reasoning/long-output calls can legitimately exceed
+  // 30s (prod incident 2026-12-31: a healthy NJFU call was killed at 30s).
+  // Frontend chat requests use their own 120s budget so the structured 504
+  // from this deadline is always delivered to the UI.
+  aiGatewayTotalTimeoutMs: int("AI_GATEWAY_TOTAL_TIMEOUT_MS", 90000, {
     min: 1000,
     max: 300000,
   }),

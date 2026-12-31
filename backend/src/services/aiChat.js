@@ -319,6 +319,9 @@ export async function chat({ user, payload, ipHash = null }) {
           messageId: assistantMessageId,
           conversationId: conversation.id,
           error: aiError,
+          // Telemetry fix (Phase 11): link the failed turn to its gateway
+          // attempt logs so the Dashboard can show the real HTTP/latency row.
+          requestLogId: repo.findRequestLogId(requestId),
         });
       } catch {
         /* never replace the original error */

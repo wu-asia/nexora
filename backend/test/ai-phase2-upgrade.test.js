@@ -96,8 +96,8 @@ test.after(async () => {
 
 test("v12 upgrades to v13 additively with provider defaults and new settings", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 15);
-  assert.equal(db.pragma("user_version", { simple: true }), 15);
+  assert.equal(LATEST_VERSION, 16);
+  assert.equal(db.pragma("user_version", { simple: true }), 16);
   assert.deepEqual(inspectSchema().missing, []);
   assert.equal(inspectSchema().ok, true);
 
@@ -112,7 +112,8 @@ test("v12 upgrades to v13 additively with provider defaults and new settings", a
     db.prepare("SELECT key, value FROM ai_settings").all().map((r) => [r.key, r.value])
   );
   assert.equal(settings.chat_enabled, "false");
-  assert.equal(settings.request_timeout_ms, "30000");
+  // Migration 016 (timeout tuning) raises the seeded default from 30000.
+  assert.equal(settings.request_timeout_ms, "60000");
   assert.equal(settings.auto_fallback_enabled, "true");
   assert.equal(settings.default_context_length, "8192");
 

@@ -403,8 +403,8 @@ const AI_WRITES = [
 
 test("01 release baseline: schema v15, encryption configured and foreign keys enforced", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 15);
-  assert.equal(db.pragma("user_version", { simple: true }), 15);
+  assert.equal(LATEST_VERSION, 16);
+  assert.equal(db.pragma("user_version", { simple: true }), 16);
   assert.equal(db.pragma("quick_check", { simple: true }), "ok");
   assert.deepEqual(db.pragma("foreign_key_check"), []);
   assert.equal(db.pragma("foreign_keys", { simple: true }), 1);

@@ -79,8 +79,8 @@ test.after(() => {
 
 test("v13 upgrades through v14/v15 additively and preserves existing AI rows", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 15);
-  assert.equal(db.pragma("user_version", { simple: true }), 15);
+  assert.equal(LATEST_VERSION, 16);
+  assert.equal(db.pragma("user_version", { simple: true }), 16);
   assert.equal(inspectSchema().ok, true);
   assert.deepEqual(inspectSchema().missing, []);
 

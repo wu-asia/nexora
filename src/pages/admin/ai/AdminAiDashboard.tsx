@@ -197,7 +197,11 @@ export default function AdminAiDashboard() {
                         <span className="text-xs text-slate-500">{formatTimestamp(log.created_at)}</span>
                       </div>
                       <p className="mt-1 text-xs text-slate-400">
-                        HTTP {log.http_status ?? "—"} · {log.latency_ms ?? 0} ms
+                        HTTP {log.http_status ?? "—"} ·{" "}
+                        {/* A failed attempt without a response has no HTTP
+                            status and (before the telemetry fix) no measured
+                            latency; never render a missing value as 0. */}
+                        {log.latency_ms ?? "—"} ms
                       </p>
                     </li>
                   ))}

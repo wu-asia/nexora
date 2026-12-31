@@ -238,15 +238,21 @@ export function completeAssistantMessage({
 }
 
 /** Failure: never leave a completed-but-empty assistant reply behind. */
-export function failAssistantMessage({ messageId, conversationId, error }) {
+export function failAssistantMessage({ messageId, conversationId, error, requestLogId = null }) {
   return transaction(() => {
     const db = getDb();
     db.prepare(
       `UPDATE ai_messages
           SET content = '', status = 'failed', error_code = ?, error_category = ?,
-              updated_at = ?
+              request_log_id = ?, updated_at = ?
         WHERE id = ? AND status = 'pending'`
-    ).run(error?.code ?? "AI_INTERNAL_ERROR", error?.category ?? "internal", nowSql(), messageId);
+    ).run(
+      error?.code ?? "AI_INTERNAL_ERROR",
+      error?.category ?? "internal",
+      requestLogId ?? null,
+      nowSql(),
+      messageId
+    );
     db.prepare("UPDATE ai_conversations SET updated_at = ? WHERE id = ?").run(
       nowSql(),
       conversationId

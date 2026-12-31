@@ -21,6 +21,13 @@ import type { FeedbackType, TicketDetail, TicketStatus } from "./feedback";
 
 const CSRF_KEY = "nexora.account.csrf";
 const TIMEOUT_MS = 60_000;
+/**
+ * AI chat gets its own, longer budget: the backend gateway deadline is 90s
+ * (provider window 60s + failover headroom), so the structured 504
+ * AI_REQUEST_TIMEOUT response must always reach the UI instead of the client
+ * aborting first and masking it as a generic network error.
+ */
+export const AI_CHAT_TIMEOUT_MS = 120_000;
 let csrfToken = "";
 
 function readStoredCsrfToken(): string {
@@ -264,7 +271,8 @@ function failure(status: number, body: Record<string, unknown> | null): AccountF
 async function request<T>(
   path: string,
   init: RequestInit = {},
-  write = false
+  write = false,
+  timeoutMs: number = TIMEOUT_MS
 ): Promise<AccountResult<T>> {
   const base = getApiBaseUrl();
   if (!base) return failure(0, { error: "not_configured" });
@@ -284,7 +292,7 @@ async function request<T>(
       credentials: "include",
       cache: "no-store",
       headers,
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     let body: Record<string, unknown> | null = null;
     try {
@@ -436,7 +444,13 @@ const AI_CHAT = "/api/ai";
 export const aiSendMessage = (input: {
   conversationId: string | null;
   message: string;
-}) => post<AiChatReply>(`${AI_CHAT}/chat`, input);
+}) =>
+  request<AiChatReply>(
+    `${AI_CHAT}/chat`,
+    { method: "POST", body: JSON.stringify(input) },
+    true,
+    AI_CHAT_TIMEOUT_MS
+  );
 
 export const aiListConversations = (query = "") =>
   get<AiConversationList>(`${AI_CHAT}/conversations${query}`);

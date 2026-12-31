@@ -104,6 +104,11 @@ const MIGRATIONS = [
     file: "015_ai_chat_api.sql",
     name: "AI user chat public ids, message request ids and atomic quota ledger",
   },
+  {
+    version: 16,
+    file: "016_ai_timeout_tuning.sql",
+    name: "AI timeout tuning: widen the provider call window to 60s",
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

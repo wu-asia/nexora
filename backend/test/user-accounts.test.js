@@ -151,8 +151,8 @@ async function createVerifiedUser(label = "user") {
 
 test("migrations 006 and 007 add the user tables, ownership columns and allowlist", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 15);
-  assert.equal(db.pragma("user_version", { simple: true }), 15);
+  assert.equal(LATEST_VERSION, 16);
+  assert.equal(db.pragma("user_version", { simple: true }), 16);
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")

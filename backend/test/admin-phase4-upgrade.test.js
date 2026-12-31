@@ -86,8 +86,8 @@ test.after(async () => {
 
 test("v9 upgrades to v10, backfills audit identity and keeps the old session", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 15);
-  assert.equal(db.pragma("user_version", { simple: true }), 15);
+  assert.equal(LATEST_VERSION, 16);
+  assert.equal(db.pragma("user_version", { simple: true }), 16);
   assert.deepEqual(inspectSchema().missing, []);
 
   const row = db.prepare("SELECT actor_snapshot, target_snapshot, outcome FROM admin_audit_log").get();

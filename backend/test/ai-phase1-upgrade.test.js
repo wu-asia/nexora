@@ -102,8 +102,8 @@ test.after(async () => {
 
 test("v11 upgrades to v12 with AI tables, owner-only keys and preserved data", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 15);
-  assert.equal(db.pragma("user_version", { simple: true }), 15);
+  assert.equal(LATEST_VERSION, 16);
+  assert.equal(db.pragma("user_version", { simple: true }), 16);
   const report = inspectSchema();
   assert.equal(report.ok, true);
   assert.deepEqual(report.missing, []);

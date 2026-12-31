@@ -84,6 +84,7 @@ export async function routeCompletion({ routing, input, requestId, onAttempt = n
     }
 
     let prepared;
+    const gateStarted = Date.now();
     try {
       await ensureProviderAvailable(model.provider);
       prepared = prepareProviderCall(model);
@@ -92,6 +93,9 @@ export async function routeCompletion({ routing, input, requestId, onAttempt = n
       const record = {
         ...buildAttemptRecord({ attempt: attempts.length + 1, model, error: aiError }),
         is_fallback: isFallback,
+        // Telemetry fix (Phase 11): failed attempts must record their real
+        // elapsed time instead of a NULL that renders as "0 ms".
+        latency_ms: Date.now() - gateStarted,
       };
       attempts.push(record);
       if (onAttempt) onAttempt(record);
@@ -108,6 +112,7 @@ export async function routeCompletion({ routing, input, requestId, onAttempt = n
       config.aiGatewayTotalTimeoutMs
     );
     const attemptNo = attempts.length + 1;
+    const attemptStarted = Date.now();
     try {
       const result = await adapter.complete({
         prepared,
@@ -147,6 +152,9 @@ export async function routeCompletion({ routing, input, requestId, onAttempt = n
       const record = {
         ...buildAttemptRecord({ attempt: attemptNo, model, error: aiError }),
         is_fallback: isFallback,
+        // Telemetry fix (Phase 11): a timed-out/failed upstream call must
+        // still record how long it actually ran (prod incident showed "0 ms").
+        latency_ms: Date.now() - attemptStarted,
       };
       attempts.push(record);
       if (onAttempt) onAttempt(record);
