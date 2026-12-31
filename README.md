@@ -1,6 +1,6 @@
 # Nexora | IT Consulting & Technology Solutions
 
-A modern, professional, responsive website for **Nexora** — an independent IT services brand providing IT consulting, software development, technical support, and technology solutions.
+A modern, professional, responsive website for **Nexora** — an independent IT services brand providing IT consulting, software development, technical support, and technology solutions. Registered users can also chat with an AI assistant (`/ai-chat`) backed by a pluggable AI Gateway (currently targeting the NJFU AI Hub).
 
 ## Tech Stack
 
@@ -144,6 +144,30 @@ Front-end validation covers name (≥2), email format, service selection, subjec
 (≤120) and message (10–5000). The server re-validates everything and adds
 per-IP rate limiting, a honeypot field and submit-timing checks.
 
+## AI Chat & AI Administration
+
+Registered users can chat with an AI assistant at **`/ai-chat`**; Owners manage
+the AI platform from seven `/admin/ai/*` pages (dashboard, providers, models,
+routing, API keys, logs, statistics).
+
+- **Gateway**: one entry point (`completeChat`) → routing engine → provider
+  manager (circuit breaker) → OpenAI-compatible adapter. Non-streaming in the
+  first phase.
+- **Provider (first phase)**: NJFU AI Hub, OpenAI-compatible
+  `POST https://acm.njfu.edu.cn/aihub/api/v1/chat/completions`, default model
+  `deepseek-flash` (the only officially confirmed model; `glm-5.3` is **not**
+  part of the confirmed catalogue).
+- **Quota**: per-user daily allowance with an atomic reservation ledger;
+  failed requests never consume quota. A startup recovery pass releases
+  reservations left behind if the process dies mid-provider-call.
+- **Security**: provider API keys are encrypted at rest (AES-256-GCM,
+  `AI_KEY_ENCRYPTION_SECRET`); upstream calls are pinned to an SSRF host
+  allow-list; access is Owner-only in the console and email-verified-user-only
+  in chat. Chat renders model output through a dependency-free whitelist
+  renderer (`SafeMarkdown`) — no `dangerouslySetInnerHTML`.
+
+Full design and acceptance records: `docs/NEXORA_AI_PHASE*.md`.
+
 ## Support Center & Tickets
 
 Two visitor-facing pages were added on top of the existing feedback API:
@@ -190,6 +214,10 @@ restriction. Administrators can reopen explicitly from the console.
 | `GET` | `/api/admin/auth/me` | session | Restore console state |
 | `POST` | `/api/admin/auth/logout` | session + CSRF | Revoke the session |
 | `GET` | `/api/admin/console/*` | session | Dashboard, tickets, users, mail, admins, audit |
+| `POST` | `/api/ai/chat` | user session + CSRF | Send a chat turn to the AI Gateway |
+| `GET` | `/api/ai/conversations` | user session | List the user's AI conversations |
+| `GET/PATCH/DELETE` | `/api/ai/conversations/:id` | user session + CSRF | Read/rename/truncate/delete own conversation |
+| `GET/PUT` | `/api/admin/console/ai/*` | Owner session + CSRF | AI providers, models, routing, keys, logs, statistics |
 
 The console lives at `/admin` and uses its own shell (no public navigation).
 All console writes require a CSRF header; role checks are enforced server-side.
@@ -205,6 +233,7 @@ All console writes require a CSRF header; role checks are enforced server-side.
 | `/admin/mail` | Send ledger, per-address quotas, policy and exceptions |
 | `/admin/admins` | Administrator whitelist and roles (Owner only) |
 | `/admin/audit` | Privileged-action log (Owner only) |
+| `/admin/ai/*` | AI dashboard, providers, models, routing, API keys, logs, statistics (Owner only) |
 
 Owners are **not** seeded at boot and are never promoted automatically. Run the
 explicit one-time bootstrap (refuses if an Owner already exists unless the
@@ -262,13 +291,16 @@ npm run build                      # production frontend build
 npx tsc --noEmit -p tsconfig.app.json
 ```
 
-Latest run on this branch: **403 backend tests, 403 pass** and **60 frontend
-tests, 60 pass**. Verification-code and admin login tests stub the Resend
-endpoint, so no real email is sent by either suite; password sign-in sends no
-email at all. Frontend tests exercise the API clients, tab-scoped credential
-storage, both support pages, the admin login (code and password methods) and
-ticket console, duplicate-submit guards, closed-ticket restrictions, mobile
-viewport rendering and refresh recovery.
+Latest run on this branch: **617 backend tests, 617 pass** (strict
+`--unhandled-rejections=strict` mode) and **143 frontend tests, 143 pass**.
+Verification-code and admin login tests stub the Resend endpoint, so no real
+email is sent by either suite; password sign-in sends no email at all. AI tests
+run against throwaway databases with a mocked OpenAI-compatible upstream — no
+real NJFU AI Hub request is ever made by the suites. Frontend tests exercise
+the API clients, tab-scoped credential storage, both support pages, the admin
+login (code and password methods) and ticket console, the AI chat page and the
+admin AI pages' access guard, duplicate-submit guards, closed-ticket
+restrictions, mobile viewport rendering and refresh recovery.
 
 ## Database
 
@@ -288,6 +320,10 @@ tracked by SQLite `PRAGMA user_version`:
 | 9 | `009_admin_permissions.sql` | Fine-grained permission catalogue and per-Admin grants |
 | 10 | `010_admin_audit_sessions.sql` | Audit identity snapshots, login history and session indexes |
 | 11 | `011_admin_impersonation.sql` | Owner impersonation sessions, audit context and impersonation capability |
+| 12 | `012_ai_foundation.sql` | AI foundation: providers, models, conversations, messages, usage, settings + 5 owner-only permissions |
+| 13 | `013_ai_admin_api.sql` | AI scheduling/settings columns (provider type, enabled, timeouts) |
+| 14 | `014_ai_gateway_ledger.sql` | Gateway request ledger with idempotency (`request_id`) |
+| 15 | `015_ai_chat_api.sql` | Chat quota reservations, conversation public IDs, message request IDs |
 
 Run `npm --prefix backend run db:init` to create/upgrade the database and
 `npm --prefix backend run db:check` to verify structure. Database files are
@@ -298,7 +334,10 @@ gitignored; never commit them.
 1. Configure `backend/.env` from `.env.example` with real secrets, `DB_PATH`,
    `ALLOWED_ORIGINS`, `PUBLIC_ORIGIN`, and the two optional Resend values. Set
    `ADMIN_COOKIE_SAMESITE=None` and `ADMIN_COOKIE_SECURE=true` when the SPA and
-   API are on different sites.
+   API are on different sites. AI additionally requires
+   `AI_KEY_ENCRYPTION_SECRET` (a dedicated random secret, independent of
+   `IP_SALT`/`FORM_SECRET`) — without it provider keys cannot be decrypted and
+   chat stays disabled (fail-closed).
 2. Install backend dependencies with `npm ci` (the lock file is committed) and
    run `npm run db:init`. Then create the first Owner explicitly with
    `npm run admin:bootstrap-owner -- <owner-email>` (never automatic).
