@@ -27,6 +27,7 @@ import * as adminSecurity from "../services/adminSecurity.js";
 import * as adminSessions from "../services/adminSessions.js";
 import * as adminImpersonation from "../services/adminImpersonation.js";
 import * as emailAllowlist from "../services/emailAllowlist.js";
+import aiAdminRoutes from "./aiAdmin.js";
 import {
   applyImpersonation,
   requireImpersonation,
@@ -591,6 +592,11 @@ router.get("/audit", requirePermission("audit.view"), (req, res, next) => {
   }
 });
 
+// --- AI administration (Owner only) ---------------------------------------
+// All authentication, password-current, impersonation and CSRF guards are
+// inherited from this router; aiAdmin.js adds requireOwner + capability guards.
+router.use("/ai", aiAdminRoutes);
+
 /**
  * Failed high-risk writes are audited with a distinct action name so a failed
  * attempt can never be mistaken for a successful operation. Only a safe error
@@ -612,6 +618,7 @@ const FAILURE_ACTIONS = [
   [/admins\/\d+\/impersonate$/, "impersonation_start_failed"],
   [/^\/impersonation\/end$/, "impersonation_end_failed"],
   [/^\/sessions\/[^/]+\/revoke$/, "admin_session_revoked_failed"],
+  [/^\/ai\//, "ai_change_failed"],
 ];
 
 /**
@@ -661,6 +668,14 @@ function failureTarget(req) {
   }
   const sessionMatch = path.match(/^\/sessions\/([^/]+)\/revoke$/);
   if (sessionMatch) return { targetType: "session", targetId: sessionMatch[1] };
+  if (path.startsWith("/ai/")) {
+    const providerMatch = path.match(/^\/ai\/providers\/(\d+)/);
+    if (providerMatch) return { targetType: "ai_provider", targetId: providerMatch[1] };
+    const modelMatch = path.match(/^\/ai\/models\/(\d+)/);
+    if (modelMatch) return { targetType: "ai_model", targetId: modelMatch[1] };
+    if (path === "/ai/settings") return { targetType: "ai_settings", targetId: "default" };
+    return { targetType: "ai_settings", targetId: null };
+  }
   return { targetType: null, targetId: null };
 }
 

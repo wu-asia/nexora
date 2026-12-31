@@ -107,6 +107,20 @@ export type AdminErrorCode =
   | "email_verification_required"
   | "email_verification_invalid"
   | "email_verification_expired"
+  // --- AI management centre (Phase 5) ---
+  | "provider_in_use"
+  | "provider_type_unsupported"
+  | "model_not_supported"
+  | "ai_provider_url_blocked"
+  | "ai_key_encryption_unavailable"
+  | "ai_provider_unavailable"
+  | "ai_provider_auth_error"
+  | "ai_model_unavailable"
+  | "ai_request_timeout"
+  | "ai_rate_limited"
+  | "ai_quota_exceeded"
+  | "ai_invalid_request"
+  | "ai_internal_error"
   | "unknown";
 
 export interface AdminFailure {
@@ -155,6 +169,19 @@ const MESSAGES: Partial<Record<AdminErrorCode, string>> = {
   invalid_transition: "The ticket's current status does not allow that action.",
   username_taken: "This username is already taken. Please choose another one.",
   username_invalid: "Username can only contain English letters, numbers, and underscores.",
+  provider_in_use: "This provider is in use. Disable it and remove its key and models first.",
+  provider_type_unsupported: "That provider type is not supported in this version.",
+  model_not_supported: "That model is not registered for the NJFU AI Hub in this version.",
+  ai_provider_url_blocked: "That provider address is blocked by the outbound security policy.",
+  ai_key_encryption_unavailable: "API key encryption is not configured on the server.",
+  ai_provider_unavailable: "The AI provider is temporarily unavailable.",
+  ai_provider_auth_error: "The AI provider rejected the configured credentials.",
+  ai_model_unavailable: "The selected AI model is temporarily unavailable.",
+  ai_request_timeout: "The AI request timed out. Please try again.",
+  ai_rate_limited: "The AI provider is rate limiting requests. Please try again shortly.",
+  ai_quota_exceeded: "The AI usage limit has been reached.",
+  ai_invalid_request: "The AI provider rejected the request parameters.",
+  ai_internal_error: "The AI service hit an internal error. Please try again.",
 };
 
 function fail(status: number, body: Record<string, unknown> | null): AdminFailure {
@@ -624,3 +651,238 @@ export const adminDeleteEmailDomain = (domain: string) =>
   del<{ ok: true; removed: boolean; domain: string }>(
     `/api/admin/console/email-domains/${encodeURIComponent(domain)}`
   );
+
+// --- AI management centre (Phase 5) ---------------------------------------
+//
+// These calls reuse the exact same `request`/`get`/`post`/`put`/`del` helpers
+// as every other Admin Console endpoint: HttpOnly session cookie, in-memory +
+// sessionStorage CSRF token, credentials: "include", no-store, and the shared
+// timeout. All /api/admin/console/ai routes are Owner-only on the server; the
+// UI guard is a second, non-authoritative layer.
+
+export interface AiSecretMeta {
+  configured: boolean;
+  key_hint: string | null;
+  secret_version: number;
+  algorithm: string;
+  encryption_key_version: number;
+  activated_at: string;
+  updated_at: string;
+}
+
+export interface AiProvider {
+  id: number;
+  name: string;
+  display_name: string;
+  provider_type: string;
+  base_url: string;
+  protocol: string;
+  enabled: boolean;
+  status: string;
+  health_status: string | null;
+  timeout_ms: number;
+  priority: number;
+  last_checked_at: string | null;
+  notes: string | null;
+  /** Only a masked hint; the server never returns ciphertext or plaintext. */
+  secret: AiSecretMeta | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiModel {
+  id: number;
+  provider_id: number;
+  provider_name: string | null;
+  model_id: string;
+  display_name: string;
+  enabled: boolean;
+  supports_streaming: boolean;
+  context_window: number | null;
+  max_output_tokens: number | null;
+  input_price_per_million: number | null;
+  output_price_per_million: number | null;
+  priority: number;
+  last_verified_at: string | null;
+  notes: string | null;
+  is_default: boolean;
+  is_fallback: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiSettings {
+  chat_enabled: boolean;
+  auto_fallback_enabled: boolean;
+  request_timeout_ms: number;
+  max_output_tokens: number;
+  daily_requests_per_user: number;
+  daily_tokens_per_user: number;
+  default_context_length: number;
+  default_model_id: number | null;
+  fallback_model_id: number | null;
+}
+
+export interface AiSettingsResult {
+  ok: true;
+  settings: AiSettings;
+  resolved: {
+    default_model: AiModel | null;
+    fallback_model: AiModel | null;
+    effective_default_model_id: number | null;
+    effective_fallback_model_id: number | null;
+    scheduling_enabled: boolean;
+    used_fallback_as_default: boolean;
+  };
+}
+
+export interface AiTestResult {
+  ok: true;
+  reachable: boolean;
+  http_status: number | null;
+  health_status?: string | null;
+  model_available?: boolean | null;
+  error_category?: string | null;
+  error_code?: string | null;
+  message?: string | null;
+  models?: string[];
+}
+
+export interface AiLogEntry {
+  id: number;
+  user_id?: number | null;
+  conversation_id?: number | null;
+  provider_id?: number | null;
+  provider_name?: string | null;
+  model_id?: number | null;
+  model_name?: string | null;
+  policy_id?: number | null;
+  protocol?: string | null;
+  status?: string | null;
+  http_status?: number | null;
+  error_code?: string | null;
+  error_category?: string | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  total_tokens?: number | null;
+  latency_ms?: number | null;
+  attempt?: number | null;
+  is_fallback?: boolean | null;
+  streaming?: boolean | null;
+  ip_hash?: string | null;
+  created_at?: string | null;
+}
+
+export interface AiLogsResult {
+  ok: true;
+  logs: AiLogEntry[];
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+}
+
+export interface AiStatisticsResult {
+  ok: true;
+  period: { from: string | null; to: string | null };
+  summary: {
+    total_requests: number;
+    success_count: number;
+    failed_count: number;
+    timeout_count: number;
+    cancelled_count: number;
+    fallback_count: number;
+    success_rate: number;
+    avg_latency_ms: number | null;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    active_users: number;
+    estimated_cost_micros: number;
+  };
+  inventory: {
+    providers_total: number;
+    providers_enabled: number;
+    models_total: number;
+    models_enabled: number;
+    scheduling_enabled: boolean;
+  };
+  by_model: Array<Record<string, unknown>>;
+  by_error_category: Array<Record<string, unknown>>;
+  by_day: Array<Record<string, unknown>>;
+}
+
+export interface AiHealthResult {
+  ok: true;
+  status: "ready" | "degraded" | "disabled";
+  encryption_configured: boolean;
+  chat_enabled: boolean;
+  scheduling_enabled: boolean;
+  providers_total: number;
+  providers_enabled: number;
+  secrets_configured: number;
+  models_total: number;
+  models_enabled: number;
+  effective_default_model_id: number | null;
+  effective_fallback_model_id: number | null;
+  used_fallback_as_default: boolean;
+  request_timeout_ms: number;
+  default_context_length: number;
+}
+
+export interface AiProviderInput {
+  name: string;
+  displayName?: string;
+  providerType?: string;
+  baseUrl: string;
+  protocol: string;
+  enabled?: boolean;
+  timeoutMs?: number;
+  notes?: string;
+}
+
+export interface AiModelInput {
+  providerId: number;
+  modelId: string;
+  displayName?: string;
+  enabled?: boolean;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  notes?: string;
+}
+
+const AI = "/api/admin/console/ai";
+
+export const adminAiProviders = () =>
+  get<{ ok: true; providers: AiProvider[] }>(`${AI}/providers`);
+export const adminAiAddProvider = (body: AiProviderInput) =>
+  post<{ ok: true; provider: AiProvider }>(`${AI}/providers`, body);
+export const adminAiUpdateProvider = (id: number, body: Partial<AiProviderInput>) =>
+  put<{ ok: true; provider: AiProvider }>(`${AI}/providers/${id}`, body);
+export const adminAiDeleteProvider = (id: number) =>
+  del<{ ok: true; deleted: boolean }>(`${AI}/providers/${id}`);
+export const adminAiTestProvider = (id: number) =>
+  post<AiTestResult>(`${AI}/providers/${id}/test`);
+
+/** Only the encrypted key is stored; the response contains just a masked hint. */
+export const adminAiSetProviderSecret = (id: number, apiKey: string) =>
+  post<{ ok: true; secret: AiSecretMeta }>(`${AI}/providers/${id}/secret`, { apiKey });
+export const adminAiDeleteProviderSecret = (id: number) =>
+  del<{ ok: true; removed: boolean }>(`${AI}/providers/${id}/secret`);
+
+export const adminAiModels = (query = "") =>
+  get<{ ok: true; models: AiModel[] }>(`${AI}/models${query}`);
+export const adminAiAddModel = (body: AiModelInput) =>
+  post<{ ok: true; model: AiModel }>(`${AI}/models`, body);
+export const adminAiUpdateModel = (id: number, body: Partial<AiModelInput>) =>
+  put<{ ok: true; model: AiModel }>(`${AI}/models/${id}`, body);
+export const adminAiDeleteModel = (id: number) =>
+  del<{ ok: true; deleted: boolean }>(`${AI}/models/${id}`);
+export const adminAiTestModel = (id: number) =>
+  post<AiTestResult>(`${AI}/models/${id}/test`);
+
+export const adminAiSettings = () => get<AiSettingsResult>(`${AI}/settings`);
+export const adminAiUpdateSettings = (body: Partial<AiSettings>) =>
+  put<AiSettingsResult & { changes?: Record<string, unknown> }>(`${AI}/settings`, body);
+
+export const adminAiLogs = (query = "") => get<AiLogsResult>(`${AI}/logs${query}`);
+export const adminAiStatistics = (query = "") =>
+  get<AiStatisticsResult>(`${AI}/statistics${query}`);
+export const adminAiHealth = () => get<AiHealthResult>(`${AI}/health`);

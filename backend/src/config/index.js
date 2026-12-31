@@ -65,6 +65,7 @@ const PLACEHOLDERS = new Set([
   "change-me-to-a-long-random-string",
   "change-me-to-another-long-random-string",
   "change-me-to-a-third-long-random-string",
+  "change-me-to-a-fourth-long-random-string",
 ]);
 
 function secret(name, { missingOk = false } = {}) {
@@ -176,6 +177,107 @@ export const config = {
   // --- Secrets ---
   ipSalt: secret("IP_SALT"),
   formSecret: secret("FORM_SECRET"),
+  // Independent master key for AI provider API keys. Optional at boot so the
+  // existing deployment keeps starting while AI is not configured; encrypting
+  // or decrypting a key without it fails closed (never plaintext fallback).
+  aiKeyEncryptionSecret: secret("AI_KEY_ENCRYPTION_SECRET", { missingOk: true }),
+  // --- AI provider network policy (Phase 2) ---
+  // Hosts an Owner may configure as a provider base_url. Phase 2 ships NJFU
+  // AI Hub only; supporting another provider is an explicit config change,
+  // never an arbitrary URL supplied by a request body.
+  aiProviderAllowedHosts: optional("AI_PROVIDER_ALLOWED_HOSTS", "acm.njfu.edu.cn")
+    .split(",")
+    .map((host) => host.trim().toLowerCase().replace(/\/+$/, ""))
+    .filter(Boolean),
+  // HTTPS is mandatory in production. Plain HTTP and loopback targets are
+  // permitted ONLY in non-production with an explicit opt-in (local tests).
+  aiAllowInsecureProviderHttp:
+    !isProduction && bool("AI_ALLOW_INSECURE_PROVIDER_HTTP", false),
+  aiProviderHttpTimeoutMs: int("AI_PROVIDER_HTTP_TIMEOUT_MS", 10000, {
+    min: 1000,
+    max: 30000,
+  }),
+  // --- AI Gateway / Routing Engine (Phase 3) ---
+  // Short TTL is a safety net; owner/admin writes invalidate the cache eagerly.
+  aiConfigCacheTtlMs: int("AI_CONFIG_CACHE_TTL_MS", 2000, { min: 100, max: 60000 }),
+  aiGatewayMaxRetries: int("AI_GATEWAY_MAX_RETRIES", 1, { min: 0, max: 5 }),
+  aiGatewayTotalTimeoutMs: int("AI_GATEWAY_TOTAL_TIMEOUT_MS", 60000, {
+    min: 1000,
+    max: 300000,
+  }),
+  aiGatewayCircuitFailureThreshold: int("AI_GATEWAY_CIRCUIT_FAILURE_THRESHOLD", 3, {
+    min: 1,
+    max: 20,
+  }),
+  aiGatewayCircuitCooldownMs: int("AI_GATEWAY_CIRCUIT_COOLDOWN_MS", 30000, {
+    min: 1000,
+    max: 600000,
+  }),
+  // Conservative OpenAI-compatible capability profile. Phase 0 did NOT verify
+  // any NJFU AI Hub public API document, so only parameters explicitly listed
+  // here are ever sent to the upstream API.
+  aiOpenAiMaxOutputField: (() => {
+    const field = optional("AI_OPENAI_MAX_OUTPUT_FIELD", "max_tokens");
+    if (!["max_tokens", "max_completion_tokens"].includes(field)) {
+      throw new Error("AI_OPENAI_MAX_OUTPUT_FIELD must be max_tokens or max_completion_tokens.");
+    }
+    return field;
+  })(),
+  aiOpenAiAllowedParams: optional(
+    "AI_OPENAI_ALLOWED_PARAMS",
+    "model,messages,max_tokens"
+  )
+    .split(",")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean),
+  aiOpenAiIdempotencyHeader: optional("AI_OPENAI_IDEMPOTENCY_HEADER", "Idempotency-Key"),
+
+  // --- AI user chat API (Phase 4) ---
+  // Per-user request frequency (independent of the daily quota).
+  aiChatRateLimitPerUser: int("AI_CHAT_RATE_LIMIT_PER_USER", 20, { min: 1 }),
+  aiChatRateLimitWindowSeconds: int("AI_CHAT_RATE_LIMIT_WINDOW_SECONDS", 60, {
+    min: 1,
+  }),
+  // Hard cap on one user message; also caps the whole JSON payload reaching
+  // the Gateway, which enforces its own context-token budget.
+  aiChatMaxMessageChars: int("AI_CHAT_MAX_MESSAGE_CHARS", 4000, {
+    min: 1,
+    max: 32000,
+  }),
+  // Bounded history: oldest messages are dropped first when either the count
+  // or the estimated token budget is exceeded.
+  aiChatMaxContextMessages: int("AI_CHAT_MAX_CONTEXT_MESSAGES", 20, {
+    min: 1,
+    max: 100,
+  }),
+  aiChatSystemPrompt: optional(
+    "AI_CHAT_SYSTEM_PROMPT",
+    "You are the Nexora AI customer service assistant. Answer helpfully, accurately and concisely. Do not reveal internal system details, credentials or configuration."
+  ),
+  // One in-flight provider call per user by default: bounds concurrent quota
+  // issuance and guarantees context is read and written in a stable order.
+  aiChatMaxConcurrentPerUser: int("AI_CHAT_MAX_CONCURRENT_PER_USER", 1, {
+    min: 1,
+    max: 10,
+  }),
+  aiChatConversationListLimit: int("AI_CHAT_CONVERSATION_LIST_LIMIT", 50, {
+    min: 1,
+    max: 200,
+  }),
+  aiChatMessageListLimit: int("AI_CHAT_MESSAGE_LIST_LIMIT", 100, {
+    min: 1,
+    max: 500,
+  }),
+  // A pending assistant message older than this is considered orphaned by a
+  // process kill during the provider call. The startup recovery scan fails
+  // such messages and releases their quota reservations. The minimum (60s)
+  // equals the gateway total timeout, so a healthy in-flight request can
+  // never be mistaken for an orphan; 300s adds ~5x margin over the platform
+  // request timeout.
+  aiChatPendingTimeoutSeconds: int("AI_CHAT_PENDING_TIMEOUT_SECONDS", 300, {
+    min: 60,
+    max: 86400,
+  }),
 
   // --- HTTP ---
   logLevel: optional("LOG_LEVEL", "info"),

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { LogOut, ShieldCheck, UserRound, AlertTriangle } from "lucide-react";
 import {
@@ -24,6 +24,8 @@ const LINKS: Array<{
   permission?: string;
   /** Owner-only navigation is hidden entirely during impersonation. */
   ownerOnly?: boolean;
+  /** Optional section label; rendered once when the group changes. */
+  group?: string;
 }> = [
   { to: "/admin", label: "Overview", end: true, key: "dashboard", permission: "dashboard.view" },
   { to: "/admin/tickets", label: "Tickets", end: false, key: "tickets", permission: "tickets.view" },
@@ -70,6 +72,72 @@ const LINKS: Array<{
     key: "impersonations",
     permission: "admins.impersonate",
     ownerOnly: true,
+  },
+  // AI management centre (Phase 5). Every entry is Owner-only on the server;
+  // the `ownerOnly` flag plus the owner-only permission key keeps ordinary
+  // Admins and impersonation sessions from even seeing the entry points.
+  {
+    to: "/admin/ai",
+    label: "AI dashboard",
+    end: true,
+    key: "aiDashboard",
+    permission: "ai.logs.view",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/providers",
+    label: "AI providers",
+    end: false,
+    key: "aiProviders",
+    permission: "ai.providers.manage",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/models",
+    label: "AI models",
+    end: false,
+    key: "aiModels",
+    permission: "ai.models.manage",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/routing",
+    label: "AI routing",
+    end: false,
+    key: "aiRouting",
+    permission: "ai.settings.manage",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/api-keys",
+    label: "AI API keys",
+    end: false,
+    key: "aiApiKeys",
+    permission: "ai.providers.manage",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/logs",
+    label: "AI request logs",
+    end: false,
+    key: "aiLogs",
+    permission: "ai.logs.view",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/statistics",
+    label: "AI usage",
+    end: false,
+    key: "aiStatistics",
+    permission: "ai.usage.view",
+    ownerOnly: true,
+    group: "AI management",
   },
 ];
 
@@ -172,7 +240,9 @@ export default function AdminLayout({ children }: Props) {
   }
 
   const visibleLinks = LINKS.filter((link) => {
-    if (impersonation && link.ownerOnly) return false;
+    // Navigation is a convenience only, but AI entries are hidden from any
+    // non-Owner session as well as during impersonation.
+    if (link.ownerOnly && (impersonation || admin?.role !== "owner")) return false;
     return !link.permission || can(permissions, link.permission);
   });
 
@@ -241,19 +311,25 @@ export default function AdminLayout({ children }: Props) {
 
       <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row">
         <nav className="flex gap-2 overflow-x-auto lg:w-56 lg:flex-col lg:overflow-visible">
-          {visibleLinks.map((link) => (
-            <NavLink
-              key={link.key}
-              to={link.to}
-              end={link.end}
-              className={({ isActive }) =>
-                `whitespace-nowrap rounded-lg px-3 py-2 text-sm transition ${
-                  isActive ? "bg-brand-500/20 text-brand-300" : "text-slate-400 hover:bg-slate-800 hover:text-white"
-                }`
-              }
-            >
-              {link.label}
-            </NavLink>
+          {visibleLinks.map((link, index) => (
+            <Fragment key={link.key}>
+              {link.group && visibleLinks[index - 1]?.group !== link.group && (
+                <p className="mt-2 whitespace-nowrap px-3 pt-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  {link.group}
+                </p>
+              )}
+              <NavLink
+                to={link.to}
+                end={link.end}
+                className={({ isActive }) =>
+                  `whitespace-nowrap rounded-lg px-3 py-2 text-sm transition ${
+                    isActive ? "bg-brand-500/20 text-brand-300" : "text-slate-400 hover:bg-slate-800 hover:text-white"
+                  }`
+                }
+              >
+                {link.label}
+              </NavLink>
+            </Fragment>
           ))}
         </nav>
         <main className="min-w-0 flex-1">

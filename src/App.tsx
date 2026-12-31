@@ -4,6 +4,7 @@ import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import ScrollToTop from "./components/ScrollToTop";
 import AdminLayout from "./components/admin/AdminLayout";
+import AdminAiGuard from "./components/admin/AdminAiGuard";
 import AccountGuard from "./components/account/AccountGuard";
 import { AccountProvider } from "./context/AccountContext";
 import Home from "./pages/Home";
@@ -35,10 +36,21 @@ import AdminAudit from "./pages/admin/AdminAudit";
 import AdminLoginHistory from "./pages/admin/AdminLoginHistory";
 import AdminSessions from "./pages/admin/AdminSessions";
 import AdminImpersonations from "./pages/admin/AdminImpersonations";
+import AdminAiDashboard from "./pages/admin/ai/AdminAiDashboard";
+import AdminAiProviders from "./pages/admin/ai/AdminAiProviders";
+import AdminAiModels from "./pages/admin/ai/AdminAiModels";
+import AdminAiRouting from "./pages/admin/ai/AdminAiRouting";
+import AdminAiApiKeys from "./pages/admin/ai/AdminAiApiKeys";
+import AdminAiLogs from "./pages/admin/ai/AdminAiLogs";
+import AdminAiStatistics from "./pages/admin/ai/AdminAiStatistics";
+import AiChat from "./pages/account/AiChat";
 
 /** The console uses its own shell: no public navigation or footer. */
 function AdminRoutes() {
   const panel = (node: ReactNode) => <AdminLayout>{node}</AdminLayout>;
+  // Owner-only AI pages: navigation is filtered in AdminLayout, direct URL
+  // access is checked here, and every API call is re-checked on the server.
+  const aiPanel = (node: ReactNode) => panel(<AdminAiGuard>{node}</AdminAiGuard>);
   return (
     <Routes>
       <Route path="/admin/login" element={<AdminLogin />} />
@@ -53,6 +65,13 @@ function AdminRoutes() {
       <Route path="/admin/sessions" element={panel(<AdminSessions />)} />
       <Route path="/admin/audit" element={panel(<AdminAudit />)} />
       <Route path="/admin/impersonations" element={panel(<AdminImpersonations />)} />
+      <Route path="/admin/ai" element={aiPanel(<AdminAiDashboard />)} />
+      <Route path="/admin/ai/providers" element={aiPanel(<AdminAiProviders />)} />
+      <Route path="/admin/ai/models" element={aiPanel(<AdminAiModels />)} />
+      <Route path="/admin/ai/routing" element={aiPanel(<AdminAiRouting />)} />
+      <Route path="/admin/ai/api-keys" element={aiPanel(<AdminAiApiKeys />)} />
+      <Route path="/admin/ai/logs" element={aiPanel(<AdminAiLogs />)} />
+      <Route path="/admin/ai/statistics" element={aiPanel(<AdminAiStatistics />)} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );
@@ -99,6 +118,8 @@ export default function App() {
             <Route path="/account/tickets" element={guarded(<AccountTickets />)} />
             <Route path="/account/tickets/new" element={guarded(<AccountNewTicket />)} />
             <Route path="/account/tickets/:id" element={guarded(<AccountTicketDetail />)} />
+            {/* AI chat renders its own identity guidance; server is authoritative. */}
+            <Route path="/ai-chat" element={<AiChat />} />
 
             <Route path="*" element={<NotFound />} />
           </Routes>

@@ -1,6 +1,10 @@
 import { config } from "./config/index.js";
 import { createApp } from "./app.js";
 import { getDb, closeDb, LATEST_VERSION } from "./database/index.js";
+import {
+  recoverStalePendingChatTurns,
+  logRecoverySummary,
+} from "./ai/chatRecovery.js";
 
 // Open the database (and run pending migrations) before accepting traffic,
 // so a broken schema fails at boot rather than on the first request.
@@ -9,6 +13,17 @@ try {
 } catch (error) {
   console.error(`[nexora-api] startup failed: ${error.message}`);
   process.exit(1);
+}
+
+// Finalize chat turns orphaned by a previous process kill (pending assistant
+// messages + reserved quota). Runs BEFORE the server listens, so nothing of
+// this process is in flight and no concurrent request can be misjudged. A
+// recovery failure must not block the service: the transaction has rolled
+// back, the rows stay as they were, and the next boot retries.
+try {
+  logRecoverySummary(recoverStalePendingChatTurns());
+} catch (error) {
+  console.error(`[ai-recovery] startup recovery failed (will retry next boot): ${error.message}`);
 }
 
 const app = createApp();

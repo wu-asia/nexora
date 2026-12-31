@@ -84,6 +84,26 @@ const MIGRATIONS = [
     file: "011_admin_impersonation.sql",
     name: "secure admin impersonation sessions and audit context",
   },
+  {
+    version: 12,
+    file: "012_ai_foundation.sql",
+    name: "AI providers, encrypted secrets, models, routing, chats and usage",
+  },
+  {
+    version: 13,
+    file: "013_ai_admin_api.sql",
+    name: "AI admin API provider columns and scheduling settings",
+  },
+  {
+    version: 14,
+    file: "014_ai_gateway_ledger.sql",
+    name: "AI gateway logical request id and duplicate-billing ledger",
+  },
+  {
+    version: 15,
+    file: "015_ai_chat_api.sql",
+    name: "AI user chat public ids, message request ids and atomic quota ledger",
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -193,6 +213,15 @@ export function inspectSchema() {
   const database = getDb();
 
   const expected = [
+    "ai_conversations",
+    "ai_messages",
+    "ai_models",
+    "ai_providers",
+    "ai_provider_secrets",
+    "ai_request_logs",
+    "ai_routing_policies",
+    "ai_settings",
+    "ai_usage_events",
     "administrators",
     "admin_audit_log",
     "admin_impersonations",

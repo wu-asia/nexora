@@ -41,6 +41,13 @@ export const PERMISSION_DEFINITIONS = Object.freeze([
   { key: "admins.impersonate", group: "admins", ownerOnly: true },
   { key: "audit.view", group: "audit", ownerOnly: false },
   { key: "audit.export", group: "audit", ownerOnly: true },
+  // AI module (migration 012): all reserved for the owner role. Ordinary
+  // Admin defaults and grants remain unchanged.
+  { key: "ai.providers.manage", group: "ai", ownerOnly: true },
+  { key: "ai.models.manage", group: "ai", ownerOnly: true },
+  { key: "ai.settings.manage", group: "ai", ownerOnly: true },
+  { key: "ai.logs.view", group: "ai", ownerOnly: true },
+  { key: "ai.usage.view", group: "ai", ownerOnly: true },
 ]);
 
 export const ALL_PERMISSION_KEYS = Object.freeze(

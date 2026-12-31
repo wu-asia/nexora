@@ -245,7 +245,7 @@ test("Owner account permissions cannot be edited through the grant API", async (
   );
   assert.equal(write.status, 409);
   assert.equal((await write.json()).error, "owner_protected");
-  assert.equal(effectivePermissionsForAdmin(1).length, 17);
+  assert.equal(effectivePermissionsForAdmin(1).length, 22);
 });
 
 test("unknown and owner-only keys cannot be granted", async () => {

@@ -15,6 +15,7 @@ import adminConsoleRoutes from "./routes/adminConsole.js";
 import authRoutes from "./routes/auth.js";
 import userAuthRoutes from "./routes/userAuth.js";
 import userRoutes from "./routes/user.js";
+import aiChatRoutes from "./routes/aiChat.js";
 
 /**
  * Builds the Express application. Kept free of side effects (no listen, no
@@ -72,6 +73,9 @@ export function createApp() {
 
   // --- Registered user account + personal tickets ---
   app.use("/api/user", userRoutes);
+
+  // --- Registered-user AI chat (Phase 4: inherits the user auth system) ---
+  app.use("/api/ai", aiChatRoutes);
 
   // --- Admin console authentication (cookies + CSRF) ---
   app.use("/api/admin/auth", adminAuthRoutes);

@@ -100,6 +100,28 @@ export type AccountErrorCode =
   | "invalid_json"
   | "unsupported_media_type"
   | "server_error"
+  // --- AI chat (Phase 5) ---
+  | "request_timeout"
+  | "ai_chat_not_allowed"
+  | "ai_chat_disabled"
+  | "ai_chat_concurrent_limit"
+  | "ai_global_quota_exceeded"
+  | "ai_quota_exceeded"
+  | "ai_provider_unavailable"
+  | "ai_provider_auth_error"
+  | "ai_model_unavailable"
+  | "ai_request_timeout"
+  | "ai_rate_limited"
+  | "ai_invalid_request"
+  | "ai_internal_error"
+  | "AI_PROVIDER_UNAVAILABLE"
+  | "AI_PROVIDER_AUTH_ERROR"
+  | "AI_MODEL_UNAVAILABLE"
+  | "AI_REQUEST_TIMEOUT"
+  | "AI_RATE_LIMITED"
+  | "AI_QUOTA_EXCEEDED"
+  | "AI_INVALID_REQUEST"
+  | "AI_INTERNAL_ERROR"
   | "unknown";
 
 export interface AccountFailure {
@@ -188,6 +210,27 @@ const MESSAGES: Partial<Record<AccountErrorCode, string>> = {
   invalid_json: "The request was malformed. Refresh the page and try again.",
   unsupported_media_type: "The request was malformed. Refresh the page and try again.",
   server_error: "The service is temporarily unavailable. Please try again later.",
+  request_timeout: "The request timed out. Please check your connection and try again.",
+  ai_chat_not_allowed: "A signed-in account with a verified email address is required to use AI chat.",
+  ai_chat_disabled: "AI chat is currently disabled. Please try again later.",
+  ai_chat_concurrent_limit: "Another AI request is already in progress. Please wait for it to finish.",
+  ai_global_quota_exceeded: "The AI service has reached today's global limit. Please try again tomorrow.",
+  ai_quota_exceeded: "Your AI usage limit has been reached. Please try again later.",
+  ai_provider_unavailable: "The AI provider is temporarily unavailable. Please try again shortly.",
+  AI_PROVIDER_UNAVAILABLE: "The AI provider is temporarily unavailable. Please try again shortly.",
+  ai_provider_auth_error: "The AI service credentials are not valid. Please contact support.",
+  AI_PROVIDER_AUTH_ERROR: "The AI service credentials are not valid. Please contact support.",
+  ai_model_unavailable: "The selected AI model is temporarily unavailable. Please try again.",
+  AI_MODEL_UNAVAILABLE: "The selected AI model is temporarily unavailable. Please try again.",
+  ai_request_timeout: "The AI request timed out. Please try again.",
+  AI_REQUEST_TIMEOUT: "The AI request timed out. Please try again.",
+  ai_rate_limited: "Too many AI requests. Please wait a moment and try again.",
+  AI_RATE_LIMITED: "Too many AI requests. Please wait a moment and try again.",
+  AI_QUOTA_EXCEEDED: "Your AI usage limit has been reached. Please try again later.",
+  ai_invalid_request: "The AI request was rejected. Please rephrase and try again.",
+  AI_INVALID_REQUEST: "The AI request was rejected. Please rephrase and try again.",
+  ai_internal_error: "The AI service hit an internal error. Please try again.",
+  AI_INTERNAL_ERROR: "The AI service hit an internal error. Please try again.",
 };
 
 function failure(status: number, body: Record<string, unknown> | null): AccountFailure {
@@ -251,7 +294,16 @@ async function request<T>(
     }
     if (!res.ok || body?.ok !== true) return failure(res.status, body);
     return body as T;
-  } catch {
+  } catch (error) {
+    // AbortSignal.timeout rejects with a DOMException; surface it separately
+    // from a generic connection failure so the chat UI can offer a retry.
+    if (
+      typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    ) {
+      return failure(0, { error: "request_timeout" });
+    }
     return failure(0, { error: "network_error" });
   }
 }
@@ -262,6 +314,7 @@ const post: Send = (path, body = {}) =>
   request(path, { method: "POST", body: JSON.stringify(body) }, true);
 const patch: Send = (path, body = {}) =>
   request(path, { method: "PATCH", body: JSON.stringify(body) }, true);
+const del: Send = (path) => request(path, { method: "DELETE" }, true);
 const get: Send = (path) => request(path, { method: "GET" });
 
 // --- Auth ------------------------------------------------------------------
@@ -316,4 +369,87 @@ export const replyAccountTicket = (id: string, body: string) =>
   post<AccountReplyResult>(
     `/api/user/tickets/${encodeURIComponent(id)}/replies`,
     { body }
+  );
+
+// --- AI chat (Phase 5) ---------------------------------------------------
+//
+// Reuses the same `request` helper, HttpOnly cookie session, account CSRF
+// token (X-CSRF-Token), credentials: "include", no-store cache and timeout as
+// every other account endpoint. Plain JSON responses only; no SSE yet.
+
+export interface AiConversation {
+  conversationId: string;
+  title: string;
+  status: string;
+  messageCount: number;
+  totalTokens: number;
+  model: string | null;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiChatMessage {
+  messageId: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  status: "pending" | "completed" | "failed";
+  model: string | null;
+  provider: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  latencyMs: number | null;
+  errorCode: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiChatReply {
+  ok: true;
+  data: {
+    conversationId: string;
+    messageId: string;
+    content: string;
+    model: string | null;
+  };
+}
+
+export interface AiConversationList {
+  ok: true;
+  conversations: AiConversation[];
+  total: number;
+}
+
+export interface AiMessageList {
+  ok: true;
+  conversationId: string;
+  messages: AiChatMessage[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+const AI_CHAT = "/api/ai";
+
+/** Strict whitelist: the client never supplies a provider, key or model. */
+export const aiSendMessage = (input: {
+  conversationId: string | null;
+  message: string;
+}) => post<AiChatReply>(`${AI_CHAT}/chat`, input);
+
+export const aiListConversations = (query = "") =>
+  get<AiConversationList>(`${AI_CHAT}/conversations${query}`);
+
+export const aiGetConversation = (id: string) =>
+  get<{ ok: true; conversation: AiConversation }>(
+    `${AI_CHAT}/conversations/${encodeURIComponent(id)}`
+  );
+
+export const aiDeleteConversation = (id: string) =>
+  del<{ ok: true }>(`${AI_CHAT}/conversations/${encodeURIComponent(id)}`);
+
+export const aiListMessages = (id: string, query = "") =>
+  get<AiMessageList>(
+    `${AI_CHAT}/conversations/${encodeURIComponent(id)}/messages${query}`
   );

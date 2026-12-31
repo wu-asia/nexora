@@ -85,10 +85,19 @@ export function requireUserSession(req, res, next) {
   return next();
 }
 
+/**
+ * Origin allow-list check, shared by the CSRF guard and the AI chat router
+ * (which also applies it to GETs). Requests without an Origin header (curl,
+ * health checks, server-to-server) are not subject to CORS and pass through.
+ */
+export function userOriginAllowed(origin) {
+  if (!origin) return true;
+  return ALLOWED_ORIGINS.has(origin.replace(/\/+$/, "").toLowerCase());
+}
+
 /** CSRF + Origin guard for state-changing user requests. */
 export function requireUserCsrf(req, res, next) {
-  const origin = req.get("origin");
-  if (origin && !ALLOWED_ORIGINS.has(origin.replace(/\/+$/, "").toLowerCase())) {
+  if (!userOriginAllowed(req.get("origin"))) {
     return res.status(403).json({
       ok: false,
       error: "csrf_failed",
