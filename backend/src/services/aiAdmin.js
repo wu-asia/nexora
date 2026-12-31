@@ -31,7 +31,12 @@ import * as repo from "../repositories/aiAdmin.js";
 /** Phase 2 supports NJFU AI Hub only; the list is intentionally extensible. */
 export const PROVIDER_TYPES = Object.freeze(["njfu-ai-hub"]);
 export const PROTOCOLS = Object.freeze(["openai-compatible", "anthropic-compatible"]);
-export const NJFU_MODEL_IDS = Object.freeze(["deepseek-flash", "glm-5.3"]);
+/**
+ * NJFU AI Hub first-phase model catalogue, sourced from the hub console
+ * (user-confirmed 2026-12-31). `deepseek-flash` is the only officially
+ * confirmed model; others must not be added without official evidence.
+ */
+export const NJFU_MODEL_IDS = Object.freeze(["deepseek-flash"]);
 export const LOG_STATUSES = Object.freeze(["success", "failed", "timeout", "cancelled"]);
 export const ERROR_CATEGORIES = Object.freeze([
   "none", "validation", "auth", "rate_limit", "timeout", "upstream", "network", "internal",

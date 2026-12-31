@@ -321,13 +321,23 @@ test("Provider connection test verifies upstream and never exposes the key", asy
   await owner("POST", `/api/admin/console/ai/providers/${id}/secret`, { api_key: SECRET_1 });
 });
 
-test("Model registration supports deepseek-flash and glm-5.3 with connection testing", async () => {
+test("Model registration enforces the first-phase whitelist (deepseek-flash only) with connection testing", async () => {
   const providerId = globalThis.__phase2ProviderId;
   const unsupported = await owner("POST", "/api/admin/console/ai/models", {
     provider_id: providerId,
     model_id: "not-in-phase2",
   });
   assert.equal(unsupported.status, 400);
+
+  // glm-5.3 is NOT part of the confirmed first-phase catalogue (hub console,
+  // 2026-12-31): the registration API must reject it outright.
+  const glmRejected = await owner("POST", "/api/admin/console/ai/models", {
+    provider_id: providerId,
+    model_id: "glm-5.3",
+    enabled: false,
+  });
+  assert.equal(glmRejected.status, 400);
+  assert.equal(glmRejected.body.error, "model_not_supported");
 
   const first = await owner("POST", "/api/admin/console/ai/models", {
     provider_id: providerId,
@@ -341,15 +351,19 @@ test("Model registration supports deepseek-flash and glm-5.3 with connection tes
   assert.equal(first.status, 201);
   assert.equal(first.body.model.enabled, false);
   assert.equal(first.body.model.provider_id, providerId);
-
-  const second = await owner("POST", "/api/admin/console/ai/models", {
-    provider_id: providerId,
-    model_id: "glm-5.3",
-    enabled: false,
-  });
-  assert.equal(second.status, 201);
   globalThis.__deepseekId = first.body.model.id;
-  globalThis.__glmId = second.body.model.id;
+
+  // A second schedulable model is still needed as a routing/fallback fixture
+  // for later phases; it is seeded directly into the store (bypassing the
+  // API whitelist, which is test-fixture-only and not a supported path).
+  globalThis.__glmId = Number(
+    db
+      .prepare(
+        `INSERT INTO ai_models (provider_id, model_id, display_name, enabled, supports_streaming)
+         VALUES (?, 'glm-5.3', 'glm-5.3', 0, 0)`
+      )
+      .run(providerId).lastInsertRowid
+  );
 
   const dup = await owner("POST", "/api/admin/console/ai/models", {
     provider_id: providerId,
