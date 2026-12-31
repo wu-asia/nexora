@@ -193,7 +193,15 @@ export async function validateProviderUrl(raw, options = {}) {
     }
   }
 
-  const chosen = addresses[0];
+  // Prefer IPv4 when the host resolves to both families: production hosts
+  // without IPv6 routing (e.g. LXI) would otherwise pin the unreachable AAAA
+  // answer and fail fast. Prefer-not-force — AAAA-only hosts keep using IPv6.
+  let chosen = addresses[0];
+  if (options.forceIpv4 && !literalFamily) {
+    const ipv4 = addresses.find((entry) => net.isIP(entry?.address) === 4);
+    if (ipv4) chosen = ipv4;
+  }
+
   const normalized = new URL(parsed.toString());
   normalized.hash = "";
   if (!options.allowQuery) normalized.search = "";
@@ -207,7 +215,45 @@ export async function validateProviderUrl(raw, options = {}) {
   };
 }
 
-function requestOnce(target, { method, headers, body, timeoutMs }) {
+/** Classifies a low-level socket error into a non-secret transport layer. */
+export function transportLayer(error) {
+  const codes = new Set();
+  if (error?.code) codes.add(String(error.code).toUpperCase());
+  if (error?.cause?.code) codes.add(String(error.cause.code).toUpperCase());
+  if (Array.isArray(error?.errors)) {
+    for (const inner of error.errors) {
+      if (inner?.code) codes.add(String(inner.code).toUpperCase());
+    }
+  }
+  const has = (prefixes) => [...codes].some((code) => prefixes.some((p) => code === p || code.startsWith(p)));
+  if (has(["ENOTFOUND", "EAI_AGAIN", "ENODATA", "ESERVFAIL"])) return "dns_failure";
+  if (has(["ERR_TLS", "ERR_SSL", "ERR_CERT", "CERT_"])) return "tls_failure";
+  if (
+    has([
+      "ENETUNREACH",
+      "EHOSTUNREACH",
+      "ECONNREFUSED",
+      "ECONNRESET",
+      "ECONNABORTED",
+      "EPIPE",
+      "EACCES",
+      "ETIMEDOUT",
+    ])
+  ) {
+    return "tcp_failure";
+  }
+  return "network_failure";
+}
+
+function unreachableError(error) {
+  return new AppError("ai_provider_unreachable", {
+    status: 502,
+    message: "The provider could not be reached.",
+    details: { layer: transportLayer(error) },
+  });
+}
+
+function requestOnce(target, { method, headers, body, timeoutMs, signal }) {
   return new Promise((resolve, reject) => {
     const isHttps = target.url.startsWith("https:");
     const transport = isHttps ? https : http;
@@ -241,13 +287,17 @@ function requestOnce(target, { method, headers, body, timeoutMs }) {
           else res.destroy();
         });
         res.on("end", () => {
+          cleanupSignal();
           resolve({
             status: res.statusCode || 0,
             headers: res.headers,
             body: Buffer.concat(chunks).toString("utf8"),
           });
         });
-        res.on("error", reject);
+        res.on("error", (error) => {
+          cleanupSignal();
+          reject(error);
+        });
       }
     );
     req.on("timeout", () => {
@@ -255,9 +305,26 @@ function requestOnce(target, { method, headers, body, timeoutMs }) {
       reject(timeoutError());
     });
     req.on("error", (error) => {
-      if (error?.code === "AI_PROVIDER_TIMEOUT") reject(error);
-      else reject(new AppError("ai_provider_unreachable", { status: 502, message: "The provider could not be reached." }));
+      cleanupSignal();
+      if (error?.code === "ai_provider_timeout" || error?.code === "AI_PROVIDER_TIMEOUT") reject(error);
+      else reject(unreachableError(error));
     });
+    // Caller cancellation (e.g. a gateway deadline) surfaces as the same
+    // timeout taxonomy: no response arrived, so the outcome is ambiguous.
+    let onAbort = null;
+    const cleanupSignal = () => {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        reject(timeoutError());
+        return;
+      }
+      onAbort = () => {
+        req.destroy(timeoutError());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
     if (body) req.write(body);
     req.end();
   });
@@ -281,7 +348,13 @@ export async function safeProviderFetch(rawUrl, options = {}) {
       ...options,
       allowQuery: true,
     });
-    const response = await requestOnce(target, { method, headers, body, timeoutMs });
+    const response = await requestOnce(target, {
+      method,
+      headers,
+      body,
+      timeoutMs,
+      signal: options.signal,
+    });
 
     if (
       response.status >= 300 &&

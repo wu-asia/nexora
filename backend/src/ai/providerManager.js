@@ -76,6 +76,7 @@ export function networkOptions() {
   return {
     allowedHosts: config.aiProviderAllowedHosts,
     allowInsecure: config.aiAllowInsecureProviderHttp,
+    forceIpv4: config.aiProviderForceIpv4,
   };
 }
 

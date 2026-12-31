@@ -7,6 +7,8 @@
  * the safe user-facing message and non-sensitive flags.
  */
 
+import { transportLayer } from "../utils/aiUrlGuard.js";
+
 export const AI_ERROR_CODES = Object.freeze([
   "AI_PROVIDER_UNAVAILABLE",
   "AI_PROVIDER_AUTH_ERROR",
@@ -229,9 +231,11 @@ export function classifyTransportError(error) {
   }
   // Connection refused / DNS / TLS / socket reset: the request may or may not
   // have reached the provider; mark ambiguous and never claim zero double billing.
+  // Preserve the transport layer (dns/tcp/tls) classified by aiUrlGuard; raw
+  // errors without a pre-classified layer are classified from their codes.
   return new AIError("AI_PROVIDER_UNAVAILABLE", {
     retryable: true,
     ambiguous: true,
-    detail: "transport_failure",
+    detail: `transport_failure:${error?.details?.layer ?? transportLayer(error)}`,
   });
 }

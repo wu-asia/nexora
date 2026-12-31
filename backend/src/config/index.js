@@ -197,6 +197,12 @@ export const config = {
     min: 1000,
     max: 30000,
   }),
+  // Prefer IPv4 for ALL provider outbound calls (probes + chat completions).
+  // Rationale: production hosts without IPv6 routing (LXI) fail fast with
+  // ENETUNREACH when the dual-stack resolver puts AAAA records first and the
+  // SSRF layer pins the first address. Prefer-not-force: if the host has no
+  // A record at all, IPv6 is still used so AAAA-only providers keep working.
+  aiProviderForceIpv4: bool("AI_PROVIDER_FORCE_IPV4", true),
   // --- AI Gateway / Routing Engine (Phase 3) ---
   // Short TTL is a safety net; owner/admin writes invalidate the cache eagerly.
   aiConfigCacheTtlMs: int("AI_CONFIG_CACHE_TTL_MS", 2000, { min: 100, max: 60000 }),
