@@ -100,7 +100,7 @@
   - `d137e08` feat(ai-chat): product-grade markdown with tables, syntax-highlighted copyable code blocks and streaming-stable rendering
   - `5385f22` feat(ai-chat): responsive panel layout, drawer history, auto-growing composer, scroll-follow and jump-to-latest
   - `77a2e80` test(ai-chat): markdown, code highlighter and UI/UX regression coverage
-  - `faf3b50` docs(ai-chat): UI/UX optimization report（本报告）
+  - `5ce26dc` docs(ai-chat): UI/UX optimization report（本报告）
 - 工作区：本阶段 6 个 AI Chat 文件全部已提交；仓库中既有的其他未跟踪 `docs/*.md` 历史报告与 `scripts/` 本地验证脚本保持原样、未触碰。
 
 ## 9. 尚未解决的问题及后续建议
