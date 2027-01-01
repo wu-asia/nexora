@@ -44,6 +44,7 @@ import AdminAiApiKeys from "./pages/admin/ai/AdminAiApiKeys";
 import AdminAiLogs from "./pages/admin/ai/AdminAiLogs";
 import AdminAiStatistics from "./pages/admin/ai/AdminAiStatistics";
 import AiChat from "./pages/account/AiChat";
+import AiChatDock from "./components/ai/AiChatDock";
 
 /** The console uses its own shell: no public navigation or footer. */
 function AdminRoutes() {
@@ -93,39 +94,41 @@ export default function App() {
 
   return (
     <AccountProvider>
-      <div className="flex min-h-screen flex-col bg-white">
-        <ScrollToTop />
-        <Navbar />
-        <main className="flex-1">
-          <Routes>
-            <Route path="/" element={<Home />} />
-            <Route path="/about" element={<About />} />
-            <Route path="/services" element={<Services />} />
-            <Route path="/contact" element={<Contact />} />
-            <Route path="/support" element={<Support />} />
-            <Route path="/ticket" element={<Ticket />} />
-            <Route path="/privacy" element={<Privacy />} />
+      <AiChatDock>
+        <div className="flex min-h-screen flex-col bg-white">
+          <ScrollToTop />
+          <Navbar />
+          <main className="flex-1">
+            <Routes>
+              <Route path="/" element={<Home />} />
+              <Route path="/about" element={<About />} />
+              <Route path="/services" element={<Services />} />
+              <Route path="/contact" element={<Contact />} />
+              <Route path="/support" element={<Support />} />
+              <Route path="/ticket" element={<Ticket />} />
+              <Route path="/privacy" element={<Privacy />} />
 
-            {/* Registered account entry points */}
-            <Route path="/register" element={<Register />} />
-            <Route path="/login" element={<Login />} />
-            <Route path="/verify-email" element={<VerifyEmail />} />
-            <Route path="/forgot-password" element={<ForgotPassword />} />
-            <Route path="/reset-password" element={<ResetPassword />} />
+              {/* Registered account entry points */}
+              <Route path="/register" element={<Register />} />
+              <Route path="/login" element={<Login />} />
+              <Route path="/verify-email" element={<VerifyEmail />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route path="/reset-password" element={<ResetPassword />} />
 
-            {/* Signed-in account area */}
-            <Route path="/account" element={guarded(<AccountDashboard />)} />
-            <Route path="/account/tickets" element={guarded(<AccountTickets />)} />
-            <Route path="/account/tickets/new" element={guarded(<AccountNewTicket />)} />
-            <Route path="/account/tickets/:id" element={guarded(<AccountTicketDetail />)} />
-            {/* AI chat renders its own identity guidance; server is authoritative. */}
-            <Route path="/ai-chat" element={<AiChat />} />
+              {/* Signed-in account area */}
+              <Route path="/account" element={guarded(<AccountDashboard />)} />
+              <Route path="/account/tickets" element={guarded(<AccountTickets />)} />
+              <Route path="/account/tickets/new" element={guarded(<AccountNewTicket />)} />
+              <Route path="/account/tickets/:id" element={guarded(<AccountTicketDetail />)} />
+              {/* AI chat opens the fixed chat panel; server is authoritative. */}
+              <Route path="/ai-chat" element={<AiChat />} />
 
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-        </main>
-        <Footer />
-      </div>
+              <Route path="*" element={<NotFound />} />
+            </Routes>
+          </main>
+          <Footer />
+        </div>
+      </AiChatDock>
     </AccountProvider>
   );
 }
