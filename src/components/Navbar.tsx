@@ -22,7 +22,6 @@ export default function Navbar() {
     { to: "/about", label: "About" },
     { to: "/services", label: "Services" },
     { to: "/support", label: "Support" },
-    { to: "/ai-chat", label: "AI Chat" },
     { to: contactTo, label: "Contact" },
   ];
 

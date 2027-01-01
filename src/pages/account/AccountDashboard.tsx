@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
-  Bot,
   CheckCircle2,
   Loader2,
   LogOut,
@@ -164,20 +163,6 @@ export default function AccountDashboard() {
                   </div>
                 </Link>
 
-                <Link to="/ai-chat" className="card flex items-start gap-4">
-                  <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
-                    <Bot className="h-5 w-5" />
-                  </span>
-                  <div>
-                    <h2 className="font-bold text-slate-900">Nexora AI assistant</h2>
-                    <p className="mt-1 text-sm text-slate-500">
-                      Start a conversation with our AI customer service and keep the history.
-                    </p>
-                    <span className="mt-2 inline-block text-sm font-semibold text-brand-600">
-                      Open AI chat →
-                    </span>
-                  </div>
-                </Link>
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm md:p-8">

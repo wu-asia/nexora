@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Routes, Route, useLocation } from "react-router-dom";
+import { Navigate, Routes, Route, useLocation } from "react-router-dom";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import ScrollToTop from "./components/ScrollToTop";
@@ -44,7 +44,6 @@ import AdminAiApiKeys from "./pages/admin/ai/AdminAiApiKeys";
 import AdminAiLogs from "./pages/admin/ai/AdminAiLogs";
 import AdminAiStatistics from "./pages/admin/ai/AdminAiStatistics";
 import AdminAiUsers from "./pages/admin/ai/AdminAiUsers";
-import AiChat from "./pages/account/AiChat";
 import AiChatDock from "./components/ai/AiChatDock";
 
 /** The console uses its own shell: no public navigation or footer. */
@@ -122,8 +121,8 @@ export default function App() {
               <Route path="/account/tickets" element={guarded(<AccountTickets />)} />
               <Route path="/account/tickets/new" element={guarded(<AccountNewTicket />)} />
               <Route path="/account/tickets/:id" element={guarded(<AccountTicketDetail />)} />
-              {/* AI chat opens the fixed chat panel; server is authoritative. */}
-              <Route path="/ai-chat" element={<AiChat />} />
+              {/* Legacy URL: the only AI chat entry is now the floating dock. */}
+              <Route path="/ai-chat" element={<Navigate to="/" replace />} />
 
               <Route path="*" element={<NotFound />} />
             </Routes>
