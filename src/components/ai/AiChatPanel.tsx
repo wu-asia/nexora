@@ -8,12 +8,15 @@ import {
   Menu,
   MessageSquarePlus,
   Send,
+  Square,
   ShieldAlert,
   Trash2,
   UserRound,
   X,
 } from "lucide-react";
 import {
+  aiChatRequestStatus,
+  aiChatStream,
   aiDeleteConversation,
   aiListConversations,
   aiListMessages,
@@ -21,6 +24,7 @@ import {
   type AccountFailure,
   type AiChatMessage,
   type AiConversation,
+  type AiStreamServerEvent,
 } from "../../api/account";
 import SafeMarkdown from "./SafeMarkdown";
 import { useAccount } from "../../context/AccountContext";
@@ -125,7 +129,7 @@ function PanelHeader({ onClose }: { onClose: () => void }) {
         </span>
         <div className="min-w-0">
           <h2 className="truncate text-sm font-bold text-slate-900">Nexora AI</h2>
-          <p className="truncate text-[11px] text-slate-500">AI customer service · replies arrive as one message (no streaming)</p>
+          <p className="truncate text-[11px] text-slate-500">AI customer service · replies stream in real time</p>
         </div>
       </div>
       <button
@@ -197,6 +201,13 @@ function ChatBody() {
   // The conversation view the in-flight request belongs to ("new" while the
   // first turn of a fresh conversation is pending).
   const pendingViewRef = useRef<string | null>(null);
+  // --- Phase 16 streaming state ---
+  const streamAbortRef = useRef<AbortController | null>(null);
+  // Set once the backend proves it has no /chat/stream route (stale build):
+  // subsequent sends skip the stream attempt entirely.
+  const streamUnavailableRef = useRef(false);
+  const lastRequestIdRef = useRef<string | null>(null);
+  const [firstDeltaSeen, setFirstDeltaSeen] = useState(false);
 
   useEffect(() => {
     activeIdRef.current = activeId;
@@ -305,6 +316,20 @@ function ChatBody() {
     };
   }
 
+  /**
+   * True when the stream attempt failed before the backend accepted the turn
+   * (stale build without the route, or streaming disabled): nothing was
+   * consumed, so resending through the plain JSON API is safe. Failures that
+   * arrive mid-stream (status 0) are never auto-fallback — the upstream may
+   * have already processed the turn.
+   */
+  function isStreamCapabilityFailure(result: AccountFailure): boolean {
+    return (
+      result.status === 404 ||
+      (result.status === 400 && result.code === "AI_INVALID_REQUEST")
+    );
+  }
+
   async function send(text: string) {
     // Ref guard prevents a double click / double submit within the same tick.
     if (sendingRef.current) return;
@@ -324,12 +349,16 @@ function ChatBody() {
     setNotice("");
     setLoadError("");
     setRetryText(null);
+    lastRequestIdRef.current = null;
 
     // 12.2: append the user turn locally and wait for the reply in place.
     // The conversation history is never re-fetched for the current view.
     const conversationIdAtSend = activeId;
     pendingViewRef.current = conversationIdAtSend ?? "new";
     const sentAt = performance.now();
+    const streaming = !streamUnavailableRef.current;
+    const assistantLocalId = streaming ? localId() : null;
+
     setMessages((prev) => [
       ...prev,
       blankMessage({
@@ -341,12 +370,138 @@ function ChatBody() {
         updatedAt: nowStamp(),
         localOnly: true,
       }),
+      // Phase 16: while streaming, a pending placeholder grows delta by delta.
+      ...(assistantLocalId
+        ? [blankMessage({ messageId: assistantLocalId, status: "pending" as const })]
+        : []),
     ]);
     setInput("");
 
+    if (!streaming) {
+      await sendNonStreaming({ clean, conversationIdAtSend, sentAt, skipUserBubble: true });
+      return;
+    }
+
+    let contentReceived = false;
+    const patchAssistant = (overrides: Partial<AiChatMessage>) =>
+      setMessages((prev) =>
+        prev.map((m) => (m.messageId === assistantLocalId ? { ...m, ...overrides } : m))
+      );
+
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    const result = await aiChatStream(
+      { conversationId: conversationIdAtSend, message: clean },
+      {
+        signal: controller.signal,
+        onEvent: (event: AiStreamServerEvent) => {
+          if (event.type === "message_start" && typeof event.data.request_id === "string") {
+            lastRequestIdRef.current = event.data.request_id;
+          } else if (event.type === "first_delta") {
+            setFirstDeltaSeen(true);
+          } else if (event.type === "content_delta") {
+            contentReceived = true;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.messageId === assistantLocalId
+                  ? { ...m, status: "completed", content: m.content + event.data.text }
+                  : m
+              )
+            );
+          } else if (event.type === "message_complete") {
+            patchAssistant({
+              status: "completed",
+              timing: event.data.timing ?? null,
+              clientWaitMs: Math.round(performance.now() - sentAt),
+              ...(event.data.truncated ? { errorCode: "AI_STREAM_TRUNCATED" } : {}),
+            });
+          } else if (event.type === "cancelled") {
+            setMessages((prev) => prev.filter((m) => m.messageId !== assistantLocalId));
+          }
+        },
+      }
+    );
+    streamAbortRef.current = null;
+
+    if (result.ok) {
+      sendingRef.current = false;
+      setSending(false);
+      setFirstDeltaSeen(false);
+      pendingViewRef.current = null;
+      if (result.cancelled && assistantLocalId) {
+        // Client-side stop: the server's cancelled event may not arrive once
+        // the socket is gone — drop the placeholder here (content discarded).
+        setMessages((prev) => prev.filter((m) => m.messageId !== assistantLocalId));
+      }
+      void refreshConversations(); // sidebar title/count only, not the chat list
+      if (result.truncated) {
+        setNotice("The reply was cut off upstream — the generated part has been kept.");
+      }
+      return;
+    }
+
+    if (isStreamCapabilityFailure(result) && !contentReceived) {
+      streamUnavailableRef.current = true;
+      // Remove only the assistant placeholder; the user turn stays visible
+      // and the legacy flow appends the reply without re-fetching history.
+      setMessages((prev) => prev.filter((m) => m.messageId !== assistantLocalId));
+      await sendNonStreaming({ clean, conversationIdAtSend, sentAt, skipUserBubble: true });
+      return;
+    }
+
+    sendingRef.current = false;
+    setSending(false);
+    setFirstDeltaSeen(false);
+    const waitMs = Math.round(performance.now() - sentAt);
+    const sameView = pendingViewRef.current === (activeIdRef.current ?? "new");
+    pendingViewRef.current = null;
+
+    setSendError(result);
+    if (!contentReceived) {
+      // Nothing streamed: drop the placeholder, offer the standard retry.
+      if (sameView) {
+        setMessages((prev) => prev.filter((m) => m.messageId !== assistantLocalId));
+      }
+      setRetryText(clean);
+      setInput(clean); // never lose the draft
+    } else {
+      // Partial content reached the UI — keep it visible. Ambiguous failures
+      // (upstream outcome unknown) must not offer a blind resend; retrySend
+      // checks the request status first.
+      patchAssistant({ errorCode: result.code, clientWaitMs: waitMs });
+      if (!result.ambiguous) {
+        setRetryText(clean);
+        setInput(clean);
+      }
+    }
+    // First turn failed: resync the sidebar only (same as the legacy path).
+    if (!conversationIdAtSend) {
+      const list = await refreshConversations();
+      if (list.length > 0 && sameView) setActiveId(list[0].conversationId);
+    }
+  }
+
+  /** User stop button: cancels the in-flight stream (no auto second request). */
+  function stopStreaming() {
+    streamAbortRef.current?.abort();
+  }
+
+  /** Original Phase 12/13 non-streaming turn — also the stale-build fallback. */
+  async function sendNonStreaming({
+    clean,
+    conversationIdAtSend,
+    sentAt,
+    skipUserBubble,
+  }: {
+    clean: string;
+    conversationIdAtSend: string | null;
+    sentAt: number;
+    skipUserBubble: boolean;
+  }) {
     const result = await aiSendMessage({ conversationId: conversationIdAtSend, message: clean });
     sendingRef.current = false;
     setSending(false);
+    setFirstDeltaSeen(false);
     const waitMs = Math.round(performance.now() - sentAt);
     const sameView = pendingViewRef.current === (activeIdRef.current ?? "new");
     pendingViewRef.current = null;
@@ -355,8 +510,6 @@ function ChatBody() {
       setSendError(result);
       setRetryText(clean);
       setInput(clean); // never lose the draft
-      // Keep the optimistic user turn; add a local failed placeholder so the
-      // failure is visible without re-fetching the conversation.
       if (sameView) {
         setMessages((prev) => [
           ...prev,
@@ -368,10 +521,6 @@ function ChatBody() {
           }),
         ]);
       }
-      // First turn failed: the server may have created the conversation —
-      // resync the sidebar only (allowed: explicit error-triggered resync)
-      // so a retry targets the right conversation. Only refocus it when the
-      // user has not moved to another conversation while the request ran.
       if (!conversationIdAtSend) {
         const list = await refreshConversations();
         if (list.length > 0 && sameView) setActiveId(list[0].conversationId);
@@ -379,12 +528,6 @@ function ChatBody() {
       return;
     }
 
-    // 12.2 success path: append ONLY the assistant reply. The message list is
-    // not reloaded, the panel is not remounted, scroll/input state survives.
-    // 13: if the user switched conversations while the request was in flight,
-    // neither the active view nor its message list may be touched — the reply
-    // belongs to the conversation that was sent from, and it will be loaded
-    // from history when that conversation is selected again.
     void refreshConversations(); // sidebar title/count only, not the chat list
     if (sameView) {
       setActiveId(result.data.conversationId);
@@ -402,9 +545,34 @@ function ChatBody() {
     }
   }
 
-  /** Retry the last failed turn without duplicating the local user bubble. */
-  function retrySend() {
+  /**
+   * Retry the last failed turn without duplicating the local user bubble.
+   * Phase 16: when the failed turn was a stream with a known request id, the
+   * request status is checked first — completed turns are fetched instead of
+   * resent, and ambiguous (pending) turns are never resent.
+   */
+  async function retrySend() {
     if (!retryText || sendingRef.current) return;
+    const requestId = lastRequestIdRef.current;
+    if (requestId) {
+      const status = await aiChatRequestStatus(requestId);
+      if (status.ok) {
+        if (status.state === "completed" || status.state === "truncated") {
+          setSendError(null);
+          setRetryText(null);
+          setInput("");
+          setNotice("The previous request already finished — the conversation was refreshed instead of resending.");
+          if (activeIdRef.current) await refreshMessages(activeIdRef.current);
+          return;
+        }
+        if (status.state === "pending") {
+          setSendError(null);
+          setNotice("The previous request is still processing or its outcome is unknown. Refresh later — resending was blocked to avoid double billing.");
+          return;
+        }
+        // failed / released / cancelled / unknown: a clean resend is allowed.
+      }
+    }
     setMessages((prev) => {
       const next = [...prev];
       if (next.length && next[next.length - 1].localOnly && next[next.length - 1].status === "failed") {
@@ -602,10 +770,9 @@ function ChatBody() {
           {sending && (
             <p role="status" className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Nexora AI is thinking…{waitingSeconds > 0 ? ` (${waitingSeconds}s elapsed)` : ""}
-              <span className="basis-full text-[10px] text-slate-400">
-                the reply arrives as one message — no streaming in this version
-              </span>
+              {firstDeltaSeen
+                ? "Receiving the reply…"
+                : `Nexora AI is thinking…${waitingSeconds > 0 ? ` (${waitingSeconds}s elapsed)` : ""}`}
             </p>
           )}
           <div ref={bottomRef} />
@@ -663,15 +830,26 @@ function ChatBody() {
               {input.length}/{MAX_MESSAGE_CHARS} · <kbd className="font-sans">Enter</kbd> send ·{" "}
               <kbd className="font-sans">Shift+Enter</kbd> newline
             </span>
-            <button
-              type="button"
-              disabled={sending}
-              onClick={submit}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {sending ? "Sending…" : "Send"}
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                onClick={stopStreaming}
+                aria-label="Stop generating"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Square className="h-3.5 w-3.5" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={submit}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-700"
+              >
+                <Send className="h-4 w-4" />
+                Send
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -681,6 +859,7 @@ function ChatBody() {
 
 const MessageBubble = memo(function MessageBubble({ message }: { message: AiChatMessage }) {
   const isUser = message.role === "user";
+  const truncated = message.errorCode === "AI_STREAM_TRUNCATED";
   return (
     <div className={`flex gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
       <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${isUser ? "bg-slate-200 text-slate-600" : "bg-brand-600 text-white"}`}>
@@ -691,6 +870,8 @@ const MessageBubble = memo(function MessageBubble({ message }: { message: AiChat
           <p className="flex items-center gap-2 text-sm text-slate-500">
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating a reply…
           </p>
+        ) : message.status === "cancelled" ? (
+          <p className="text-xs text-slate-500">You stopped this reply.</p>
         ) : message.status === "failed" ? (
           <p className="text-xs text-red-600">
             This reply failed{message.errorCode ? ` (${message.errorCode})` : ""}.
@@ -700,7 +881,14 @@ const MessageBubble = memo(function MessageBubble({ message }: { message: AiChat
         ) : isUser ? (
           <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
         ) : (
-          <SafeMarkdown text={message.content} />
+          <>
+            <SafeMarkdown text={message.content} />
+            {truncated && (
+              <p className="mt-1 text-xs text-amber-700">
+                This reply was cut off upstream — the content above may be incomplete.
+              </p>
+            )}
+          </>
         )}
         <p className={`mt-1.5 text-[10px] ${isUser ? "text-brand-100" : "text-slate-400"}`}>
           {message.model ? `${message.model} · ` : ""}
@@ -716,8 +904,9 @@ const MessageBubble = memo(function MessageBubble({ message }: { message: AiChat
             </summary>
             <span className="mt-0.5 block leading-relaxed">
               prepare {message.timing.prepare_ms} · connect {message.timing.connect_ms} · first byte{" "}
-              {message.timing.ttfb_ms} · upstream {message.timing.upstream_ms} · persist{" "}
-              {message.timing.persist_ms} ms · client wait {message.clientWaitMs ?? "?"} ms
+              {message.timing.ttfb_ms} · first token {message.timing.first_delta_ms ?? "?"} · upstream{" "}
+              {message.timing.upstream_ms} · persist {message.timing.persist_ms} ms · client wait{" "}
+              {message.clientWaitMs ?? "?"} ms
             </span>
           </details>
         )}

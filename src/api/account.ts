@@ -138,6 +138,8 @@ export interface AccountFailure {
   status?: number;
   fields?: Record<string, string>;
   retryAfterSeconds?: number;
+  /** Stream failures only: the upstream outcome is unknown (never auto-retry). */
+  ambiguous?: boolean;
 }
 
 export type AccountResult<T> = T | AccountFailure;
@@ -401,7 +403,7 @@ export interface AiChatMessage {
   messageId: string;
   role: "user" | "assistant" | "system";
   content: string;
-  status: "pending" | "completed" | "failed";
+  status: "pending" | "completed" | "failed" | "cancelled";
   model: string | null;
   provider: string | null;
   promptTokens: number | null;
@@ -429,6 +431,7 @@ export interface AiChatTiming {
   upstream_ms: number | null;
   connect_ms: number | null;
   ttfb_ms: number | null;
+  first_delta_ms?: number | null;
   persist_ms: number | null;
   total_ms: number | null;
 }
@@ -472,6 +475,219 @@ export const aiSendMessage = (input: {
     true,
     AI_CHAT_TIMEOUT_MS
   );
+
+// --- Phase 16: SSE streaming chat -------------------------------------------
+//
+// fetch + ReadableStream (NOT EventSource): the request is POST + JSON body +
+// CSRF header and must never auto-reconnect (an auto-retry could re-charge
+// quota). The server emits the events: message_start, first_delta,
+// content_delta, message_complete, cancelled, error, done.
+
+export interface AiStreamUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+}
+
+export type AiStreamServerEvent =
+  | { type: "message_start"; data: { request_id: string; conversation_id: string; message_id: string } }
+  | { type: "first_delta"; data: Record<string, never> }
+  | { type: "content_delta"; data: { text: string } }
+  | {
+      type: "message_complete";
+      data: {
+        message_id: string;
+        conversation_id: string;
+        finish_reason: string | null;
+        usage: AiStreamUsage | null;
+        timing: AiChatTiming | null;
+        truncated: boolean;
+      };
+    }
+  | { type: "cancelled"; data: { message_id: string } }
+  | {
+      type: "error";
+      data: { code: string; message: string; retryable: boolean; ambiguous: boolean };
+    };
+
+export type AiStreamOutcome =
+  | { ok: true; cancelled: boolean; truncated: boolean; requestId: string | null }
+  | AccountFailure;
+
+export interface AiChatStreamHandlers {
+  onEvent: (event: AiStreamServerEvent) => void;
+  /** Caller-side cancellation (stop button, panel teardown). */
+  signal?: AbortSignal;
+}
+
+/**
+ * One streaming chat turn. Returns the terminal outcome; every intermediate
+ * event is passed to handlers.onEvent as it arrives.
+ */
+export async function aiChatStream(
+  input: { conversationId: string | null; message: string },
+  handlers: AiChatStreamHandlers
+): Promise<AiStreamOutcome> {
+  const base = getApiBaseUrl();
+  if (!base) return failure(0, { error: "not_configured" });
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+  };
+  const csrf = getAccountCsrfToken();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let onAbortCancel: (() => void) | null = null;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, AI_CHAT_TIMEOUT_MS);
+  const onExternalAbort = () => controller.abort();
+  handlers.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+  try {
+    const res = await fetch(`${base}${AI_CHAT}/chat/stream`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers,
+      body: JSON.stringify(input),
+      signal: controller.signal,
+    });
+    const contentType = res.headers?.get?.("content-type") ?? "";
+    if (!res.ok || !contentType.includes("text/event-stream")) {
+      // Capability failures are safe to surface to the caller's fallback
+      // logic: 404 = route missing (stale build), 400 streaming_disabled.
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = (await res.json()) as Record<string, unknown>;
+      } catch {
+        body = null;
+      }
+      return failure(res.status, body);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) return failure(0, { error: "network_error" });
+    // Browsers reject an in-flight read on abort automatically, but the
+    // cancellation must also reach stub/odd stream implementations — wire the
+    // abort to reader.cancel() explicitly.
+    onAbortCancel = () => {
+      void reader.cancel().catch(() => {});
+    };
+    controller.signal.addEventListener("abort", onAbortCancel, { once: true });
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let sawTerminal = false;
+    let sawCancelled = false;
+    let sawTruncated = false;
+    let requestId: string | null = null;
+    let errorEvent: { code: string; message: string; retryable: boolean; ambiguous: boolean } | null = null;
+
+    const dispatch = (raw: string) => {
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of raw.split(/\r?\n/)) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+      if (dataLines.length === 0) return;
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+      } catch {
+        return; // malformed frame: skip, keep the stream alive
+      }
+      if (eventName === "message_start" && typeof data.request_id === "string") {
+        requestId = data.request_id;
+      }
+      if (eventName === "cancelled") sawCancelled = true;
+      if (eventName === "message_complete") sawTruncated = data.truncated === true;
+      if (eventName === "done") sawTerminal = true;
+      if (eventName === "error" && !errorEvent) {
+        errorEvent = {
+          code: typeof data.code === "string" ? data.code : "AI_INTERNAL_ERROR",
+          message: typeof data.message === "string" ? data.message : "",
+          retryable: data.retryable === true,
+          ambiguous: data.ambiguous === true,
+        };
+      }
+      handlers.onEvent({ type: eventName, data } as AiStreamServerEvent);
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.search(/\r?\n\r?\n/);
+      while (boundary !== -1) {
+        const separator = /^\r?\n\r?\n/.exec(buffer.slice(boundary))![0];
+        dispatch(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + separator.length);
+        boundary = buffer.search(/\r?\n\r?\n/);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim().length > 0) dispatch(buffer);
+
+    // A caller abort surfaces as a plain stream end (done:true) in this
+    // reader loop — treat it as the explicit cancelled outcome.
+    if (handlers.signal?.aborted) {
+      return { ok: true, cancelled: true, truncated: sawTruncated, requestId };
+    }
+
+    if (errorEvent) {
+      const e = errorEvent;
+      return {
+        ok: false,
+        code: e.code as AccountErrorCode,
+        message: e.message || MESSAGES[e.code as AccountErrorCode] || "Something went wrong. Please try again.",
+        status: 0,
+        ambiguous: e.ambiguous,
+      } as AccountFailure;
+    }
+    if (!sawTerminal && !sawCancelled) {
+      // Premature stream end: outcome unknown, never auto-retry from here.
+      return failure(0, { error: timedOut ? "request_timeout" : "network_error" });
+    }
+    return { ok: true, cancelled: sawCancelled, truncated: sawTruncated, requestId };
+  } catch (error) {
+    if (handlers.signal?.aborted) {
+      return { ok: true, cancelled: true, truncated: false, requestId: null };
+    }
+    if (
+      typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    ) {
+      return failure(0, { error: timedOut ? "request_timeout" : "network_error" });
+    }
+    return failure(0, { error: "network_error" });
+  } finally {
+    clearTimeout(timeout);
+    handlers.signal?.removeEventListener("abort", onExternalAbort);
+    try {
+      controller.signal.removeEventListener("abort", onAbortCancel);
+    } catch {
+      /* listener may not have been registered */
+    }
+  }
+}
+
+/** Recovery lookup for one logical request (see backend getChatRequestStatus). */
+export const aiChatRequestStatus = (requestId: string) =>
+  get<{
+    ok: true;
+    request_id: string;
+    state: "completed" | "truncated" | "cancelled" | "released" | "failed" | "pending" | "unknown";
+    reservation_status: string | null;
+    assistant_message_status: string | null;
+    error_code: string | null;
+    has_partial_content: boolean;
+  }>(`${AI_CHAT}/chat/requests/${encodeURIComponent(requestId)}/status`);
 
 export const aiListConversations = (query = "") =>
   get<AiConversationList>(`${AI_CHAT}/conversations${query}`);
