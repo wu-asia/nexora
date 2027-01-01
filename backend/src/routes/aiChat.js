@@ -80,6 +80,76 @@ router.post("/chat", chatRateLimit, async (req, res, next) => {
   }
 });
 
+/**
+ * POST /api/ai/chat/stream — one turn over Server-Sent Events (Phase 16).
+ * Enabled only when AI_CHAT_STREAM_ENABLED=true. The response uses
+ * text/event-stream with the event set: message_start, content_delta,
+ * first_delta, message_complete, cancelled, error. Validation failures that
+ * happen before any event is sent still answer as plain JSON errors.
+ */
+router.post("/chat/stream", chatRateLimit, async (req, res, next) => {
+  const controller = new AbortController();
+  let sseOpened = false;
+  const openSse = () => {
+    res.status(200).set({
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.flushHeaders?.();
+    sseOpened = true;
+  };
+  const send = (event, data) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  // Client disconnects (stop button, tab close) cancel the upstream call.
+  req.on("close", () => controller.abort());
+
+  try {
+    const result = await aiChat.chatStream({
+      user: req.user,
+      payload: req.body,
+      ipHash: hashIp(req.ip),
+      signal: controller.signal,
+      onEvent: (event) => {
+        if (!sseOpened) openSse();
+        send(event.type, event.data);
+      },
+    });
+    if (!sseOpened) openSse();
+    send("done", { ok: true, cancelled: result.cancelled === true, truncated: result.truncated === true });
+    return res.end();
+  } catch (error) {
+    if (sseOpened) {
+      send("error", {
+        code: error.streamDetails?.code ?? error.code ?? "AI_INTERNAL_ERROR",
+        message: error.message ?? "An internal AI error occurred.",
+        retryable: error.streamDetails?.retryable ?? false,
+        ambiguous: error.streamDetails?.ambiguous ?? false,
+      });
+      return res.end();
+    }
+    return next(error);
+  }
+});
+
+/**
+ * GET /api/ai/chat/requests/:requestId/status — recovery lookup (Phase 16).
+ * Lets the frontend decide whether a manual retry may resend: completed
+ * results are fetched from the conversation, ambiguous (pending) requests
+ * must never be resent.
+ */
+router.get("/chat/requests/:requestId/status", (req, res, next) => {
+  try {
+    return res.json(
+      aiChat.getChatRequestStatus({ userId: req.user.id, requestId: req.params.requestId })
+    );
+  } catch (error) {
+    return next(error);
+  }
+});
+
 /** GET /api/ai/conversations — the caller's own conversations only. */
 router.get("/conversations", (req, res, next) => {
   try {

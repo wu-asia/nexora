@@ -20,7 +20,7 @@ import { config } from "../config/index.js";
 import { transaction } from "../database/index.js";
 import { AppError, notFoundError, validationError } from "../utils/errors.js";
 import { AIError } from "../ai/errors.js";
-import { completeChat } from "../ai/gateway.js";
+import { completeChat, completeChatStream } from "../ai/gateway.js";
 import { readSettings } from "../ai/modelManager.js";
 import { getGatewaySnapshot } from "../ai/snapshot.js";
 import { acquireChatSlot, releaseChatSlot } from "../ai/chatConcurrency.js";
@@ -386,5 +386,293 @@ export function listMessages({ userId, publicId, query = {} }) {
     total: repo.countConversationMessages(conversation.id),
     limit,
     offset,
+  };
+}
+
+// --- Streaming chat (Phase 16) ----------------------------------------------
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TRUNCATED_CODE = "AI_STREAM_TRUNCATED";
+
+/**
+ * One streaming chat turn. Mirrors chat() exactly for quota reservation,
+ * turn opening and terminal persistence — the only difference is that
+ * assistant deltas are forwarded live through onEvent({type,data}) instead
+ * of arriving as one JSON envelope.
+ *
+ * Terminal-state handling (Feasibility Report §4 scenarios):
+ *   - complete          -> persist + committed + usage event (via Gateway)
+ *   - client cancel     -> failed empty message + released reservation
+ *   - ambiguous, partial content -> message completed with
+ *     AI_STREAM_TRUNCATED marker, reservation left pending for the
+ *     Phase 8A recovery sweep
+ *   - ambiguous, no content -> failed empty message, reservation left pending
+ *   - clean failure     -> identical to chat()
+ */
+export async function chatStream({ user, payload, ipHash = null, signal = null, onEvent = null }) {
+  const startedAt = Date.now();
+  assertPayloadShape(payload);
+  const message = normalizeMessage(payload.message);
+  const existing = resolveConversation(user.id, payload.conversationId);
+
+  const snapshot = getGatewaySnapshot();
+  const settings = readSettings(snapshot);
+  if (!settings.chat_enabled) {
+    throw new AppError("ai_chat_disabled", {
+      status: 503,
+      message: "AI chat is currently disabled.",
+    });
+  }
+
+  if (!acquireChatSlot(user.id)) {
+    throw new AppError("ai_chat_concurrent_limit", {
+      status: 429,
+      message: "You already have an AI request in progress. Please wait for it to finish.",
+    });
+  }
+
+  const requestId = randomUUID();
+  const quotaDay = quotaDayOf();
+  const reservation = repo.reserveQuotaSlot({
+    requestId,
+    userId: user.id,
+    conversationId: existing?.id ?? null,
+    quotaDay,
+    perUserLimit: settings.daily_requests_per_user,
+    globalLimit: settings.daily_requests_global,
+  });
+  if (!reservation.ok) {
+    releaseChatSlot(user.id);
+    if (reservation.reason === "global_quota") {
+      throw new AppError("ai_global_quota_exceeded", {
+        status: 503,
+        message: "The AI service has reached today's global limit. Please try again tomorrow.",
+      });
+    }
+    throw quotaError("Your AI usage limit has been reached. Please try again later.");
+  }
+
+  let conversation = existing;
+  let assistantMessageId = null;
+  try {
+    const context = buildContext({
+      conversationId: conversation?.id ?? null,
+      message,
+      settings,
+    });
+    const opened = openTurn({
+      userId: user.id,
+      conversation,
+      message,
+      requestId,
+      title: message.replace(/\s+/g, " ").slice(0, TITLE_MAX),
+    });
+    conversation = opened.conversation;
+    assistantMessageId = opened.assistantMessageId;
+    repo.linkReservationToConversation(requestId, conversation.id);
+    const preparedAt = Date.now();
+
+    onEvent?.({
+      type: "message_start",
+      data: {
+        request_id: requestId,
+        conversation_id: conversation.public_id,
+        message_id: String(assistantMessageId),
+      },
+    });
+
+    const outcome = await completeChatStream(
+      {
+        userId: user.id,
+        conversationId: conversation.id,
+        messages: context.messages,
+        max_output_tokens: settings.max_output_tokens,
+        requestId,
+        ipHash,
+        quotaDay,
+      },
+      {
+        signal,
+        onDelta: (text) => onEvent?.({ type: "content_delta", data: { text } }),
+        onFirstDelta: () => onEvent?.({ type: "first_delta", data: {} }),
+      }
+    );
+
+    const persistStartedAt = Date.now();
+    repo.completeAssistantMessage({
+      messageId: assistantMessageId,
+      conversationId: conversation.id,
+      content: outcome.content,
+      modelRowId: outcome.model?.id ?? null,
+      providerId: outcome.model?.provider_id ?? null,
+      requestLogId: repo.findRequestLogId(requestId),
+      usage: outcome.usage,
+      latencyMs: outcome.latency_ms,
+      policyId: snapshot.policy?.id ?? null,
+    });
+    repo.setReservationStatus(requestId, "committed");
+    const persistMs = Date.now() - persistStartedAt;
+
+    onEvent?.({
+      type: "message_complete",
+      data: {
+        message_id: String(assistantMessageId),
+        conversation_id: conversation.public_id,
+        finish_reason: outcome.finish_reason,
+        usage: outcome.usage,
+        timing: {
+          prepare_ms: preparedAt - startedAt,
+          upstream_ms: outcome.timing?.upstream_ms ?? outcome.latency_ms ?? null,
+          connect_ms: outcome.timing?.connect_ms ?? null,
+          ttfb_ms: outcome.timing?.ttfb_ms ?? null,
+          first_delta_ms: outcome.timing?.first_delta_ms ?? null,
+          persist_ms: persistMs,
+          total_ms: Date.now() - startedAt,
+        },
+        truncated: false,
+      },
+    });
+    return { ok: true, request_id: requestId };
+  } catch (error) {
+    // Client cancellation: the user stopped the turn. Explicit, non-ambiguous
+    // outcome — cancelled empty message + released reservation (no charge).
+    if (signal?.aborted) {
+      try {
+        repo.cancelAssistantMessage({
+          messageId: assistantMessageId,
+          conversationId: conversation.id,
+          requestLogId: repo.findRequestLogId(requestId),
+        });
+        repo.setReservationStatus(requestId, "released", "client_cancelled");
+      } catch (cleanupError) {
+        // Never mask the cancel path; the recovery sweep settles any residue.
+        console.error("ai_chat_stream: cancel cleanup failed:", cleanupError?.message);
+      }
+      onEvent?.({ type: "cancelled", data: { message_id: String(assistantMessageId) } });
+      return { ok: true, cancelled: true, request_id: requestId };
+    }
+
+    const { aiError, appError } = toAppError(error);
+    appError.streamDetails = {
+      code: aiError.code,
+      retryable: aiError.retryable,
+      ambiguous: aiError.ambiguous,
+    };
+    const detail = String(aiError.detail ?? "");
+    const partialContent = typeof error.partialContent === "string" ? error.partialContent : "";
+
+    if (detail.startsWith("stream_premature_close")) {
+      if (partialContent.length > 0) {
+        // Ambiguous with partial content: keep what the user already saw.
+        try {
+          repo.completeAssistantMessage({
+            messageId: assistantMessageId,
+            conversationId: conversation.id,
+            content: partialContent,
+            modelRowId: null,
+            providerId: null,
+            requestLogId: repo.findRequestLogId(requestId),
+            usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+            latencyMs: error.latencyMs ?? null,
+            policyId: snapshot.policy?.id ?? null,
+            errorCode: TRUNCATED_CODE,
+          });
+          // Reservation deliberately stays pending: the upstream may still
+          // have completed/billed the turn; the Phase 8A recovery sweep
+          // settles it from ledger evidence.
+        } catch {
+          /* fall through to the generic failure path */
+        }
+        onEvent?.({
+          type: "message_complete",
+          data: {
+            message_id: String(assistantMessageId),
+            conversation_id: conversation.public_id,
+            finish_reason: null,
+            usage: null,
+            timing: { total_ms: Date.now() - startedAt },
+            truncated: true,
+          },
+        });
+        return { ok: true, truncated: true, request_id: requestId };
+      }
+      // Ambiguous with no content: keep the reservation pending for recovery.
+      try {
+        repo.failAssistantMessage({
+          messageId: assistantMessageId,
+          conversationId: conversation.id,
+          error: aiError,
+          requestLogId: repo.findRequestLogId(requestId),
+        });
+      } catch {
+        /* never replace the original error */
+      }
+      throw appError;
+    }
+
+    if (assistantMessageId) {
+      try {
+        repo.failAssistantMessage({
+          messageId: assistantMessageId,
+          conversationId: conversation.id,
+          error: aiError,
+          requestLogId: repo.findRequestLogId(requestId),
+        });
+      } catch {
+        /* never replace the original error */
+      }
+    }
+    if (RELEASE_ON_ERROR.has(aiError.code)) {
+      repo.setReservationStatus(requestId, "released", aiError.code);
+    } else if (!aiError.ambiguous) {
+      // Ambiguous non-stream failures (transport timeout after send) keep the
+      // reservation pending so the recovery sweep can settle it with evidence.
+      repo.setReservationStatus(requestId, "failed", aiError.code);
+    }
+    throw appError;
+  } finally {
+    releaseChatSlot(user.id);
+  }
+}
+
+/**
+ * Recovery/status lookup for one logical request (scoped to its owner).
+ * `state` tells the frontend whether a manual retry may resend safely:
+ *   completed  -> result already persisted (refresh messages; never resend)
+ *   failed     -> terminal failure (clean retry allowed)
+ *   released   -> cancelled / released (clean retry allowed)
+ *   pending    -> ambiguous: the upstream may still be running (never resend)
+ *   unknown    -> no trace of the request id
+ */
+export function getChatRequestStatus({ userId, requestId }) {
+  if (typeof requestId !== "string" || !UUID_PATTERN.test(requestId)) {
+    throw validationError({ message: "Invalid request id." });
+  }
+  const message = repo.findAssistantMessageByRequestId(userId, requestId);
+  const reservation = repo.findReservationByRequestId(userId, requestId);
+  // Terminal message states win; an unsettled reservation always means the
+  // frontend must not resend (the upstream may already have processed it).
+  let state = "unknown";
+  if (message?.status === "completed") {
+    state = message.error_code === TRUNCATED_CODE ? "truncated" : "completed";
+  } else if (message?.status === "cancelled") {
+    state = "cancelled";
+  } else if (reservation?.status === "released") {
+    state = "released";
+  } else if (reservation?.status === "reserved" || reservation?.status === "committed") {
+    state = "pending";
+  } else if (!message && !reservation) {
+    state = "unknown";
+  } else {
+    state = "failed";
+  }
+  return {
+    ok: true,
+    request_id: requestId,
+    state,
+    reservation_status: reservation?.status ?? null,
+    assistant_message_status: message?.status ?? null,
+    error_code: message?.error_code ?? null,
+    has_partial_content: Boolean(message?.content && message.content.length > 0),
   };
 }

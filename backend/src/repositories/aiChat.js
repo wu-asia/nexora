@@ -201,6 +201,7 @@ export function completeAssistantMessage({
   usage,
   latencyMs,
   policyId,
+  errorCode = null,
 }) {
   return transaction(() => {
     const db = getDb();
@@ -208,7 +209,7 @@ export function completeAssistantMessage({
       `UPDATE ai_messages
           SET content = ?, status = 'completed', model_id = ?, provider_id = ?,
               request_log_id = ?, prompt_tokens = ?, completion_tokens = ?,
-              total_tokens = ?, latency_ms = ?, updated_at = ?
+              total_tokens = ?, latency_ms = ?, error_code = ?, updated_at = ?
         WHERE id = ? AND status = 'pending'`
     ).run(
       content,
@@ -219,6 +220,7 @@ export function completeAssistantMessage({
       usage?.completion_tokens ?? 0,
       usage?.total_tokens ?? 0,
       latencyMs ?? null,
+      errorCode,
       nowSql(),
       messageId
     );
@@ -253,6 +255,27 @@ export function failAssistantMessage({ messageId, conversationId, error, request
       nowSql(),
       messageId
     );
+    db.prepare("UPDATE ai_conversations SET updated_at = ? WHERE id = ?").run(
+      nowSql(),
+      conversationId
+    );
+  });
+}
+
+/**
+ * Explicit user cancellation: the pending assistant message becomes
+ * `cancelled` (empty content, AI_CLIENT_CANCELLED) rather than `failed`, so
+ * user-initiated stops never pollute upstream-failure telemetry.
+ */
+export function cancelAssistantMessage({ messageId, conversationId, requestLogId = null }) {
+  return transaction(() => {
+    const db = getDb();
+    db.prepare(
+      `UPDATE ai_messages
+          SET content = '', status = 'cancelled', error_code = 'AI_CLIENT_CANCELLED',
+              request_log_id = ?, updated_at = ?
+        WHERE id = ? AND status = 'pending'`
+    ).run(requestLogId ?? null, nowSql(), messageId);
     db.prepare("UPDATE ai_conversations SET updated_at = ? WHERE id = ?").run(
       nowSql(),
       conversationId
@@ -330,4 +353,27 @@ export function linkReservationToConversation(requestId, conversationId) {
       "UPDATE ai_chat_quota_reservations SET conversation_id = ? WHERE request_id = ?"
     )
     .run(conversationId, requestId).changes;
+}
+
+// --- Streaming recovery status (Phase 16) ----------------------------------
+
+/** The assistant message tied to one logical request, ownership-checked. */
+export function findAssistantMessageByRequestId(userId, requestId) {
+  return getDb()
+    .prepare(
+      `SELECT am.id, am.status, am.content, am.error_code
+         FROM ai_messages am
+         JOIN ai_conversations c ON c.id = am.conversation_id
+        WHERE am.request_id = ? AND c.user_id = ? AND am.role = 'assistant'
+        ORDER BY am.id DESC LIMIT 1`
+    )
+    .get(requestId, userId);
+}
+
+export function findReservationByRequestId(userId, requestId) {
+  return getDb()
+    .prepare(
+      "SELECT request_id, status, release_reason, quota_day FROM ai_chat_quota_reservations WHERE request_id = ? AND user_id = ?"
+    )
+    .get(requestId, userId);
 }
