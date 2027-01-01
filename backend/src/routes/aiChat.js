@@ -104,7 +104,14 @@ router.post("/chat/stream", chatRateLimit, async (req, res, next) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
   // Client disconnects (stop button, tab close) cancel the upstream call.
-  req.on("close", () => controller.abort());
+  // Regression note (2027-01-01 production finding): on Node >= 15,
+  // IncomingMessage "close" fires when the request *body* finishes parsing —
+  // NOT only on socket termination — so req.on("close") aborts healthy
+  // streams ~immediately. The response "close" event fires on real socket
+  // termination (and after we finish, excluded by the writableEnded guard).
+  res.on("close", () => {
+    if (!res.writableEnded) controller.abort();
+  });
 
   try {
     const result = await aiChat.chatStream({
