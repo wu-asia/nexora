@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  accountMe,
   aiChatRequestStatus,
   aiChatStream,
   aiDeleteConversation,
@@ -45,8 +46,18 @@ function describeFailure(failure: AccountFailure): FailureView {
   const code = failure.code;
   const status = failure.status ?? 0;
   const base = { retryable: true, signIn: false, verify: false };
-  if (code === "unauthorized" || status === 401) {
+  // Only set after /api/auth/me confirms the main session has ended.
+  if (code === "unauthorized") {
     return { ...base, retryable: false, signIn: true, text: "Your session has expired. Please sign in again." };
+  }
+  if (code === "ai_session_unverified") {
+    return {
+      ...base,
+      text: "The AI service could not verify your session. Your account is still signed in — please try again.",
+    };
+  }
+  if (["ai_provider_auth_error", "AI_PROVIDER_AUTH_ERROR"].includes(code)) {
+    return { ...base, retryable: false, text: "The AI service credentials are not valid. Please contact support." };
   }
   if (code === "forbidden" || code === "ai_chat_not_allowed" || status === 403) {
     return { ...base, retryable: false, verify: true, text: "A verified account is required to use AI chat." };
@@ -85,9 +96,10 @@ export default function AiChatPanel({ open, onClose }: { open: boolean; onClose:
     <div
       data-testid="ai-chat-panel"
       role="dialog"
+      aria-modal="true"
       aria-label="Nexora AI chat"
       aria-hidden={!open}
-      className={`fixed right-0 top-0 z-40 flex h-[100dvh] w-full flex-col overflow-hidden border-l border-slate-200 bg-white shadow-2xl transition-transform duration-300 ease-out md:bottom-4 md:top-4 md:h-[calc(100dvh-2rem)] md:w-[560px] md:rounded-2xl lg:w-[660px] ${
+      className={`fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden border-l border-slate-200 bg-white pt-[env(safe-area-inset-top)] shadow-2xl transition-transform duration-300 ease-out md:bottom-4 md:left-auto md:right-0 md:top-4 md:h-[calc(100dvh-2rem)] md:w-[560px] md:rounded-2xl md:pt-0 lg:w-[660px] ${
         open ? "translate-x-0" : "pointer-events-none translate-x-full"
       }`}
     >
@@ -177,6 +189,7 @@ function PanelGuide({
 
 /** Full chat workspace: conversation sidebar + messages + composer. */
 function ChatBody() {
+  const { refresh: refreshAccount } = useAccount();
   const [conversations, setConversations] = useState<AiConversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
@@ -192,8 +205,10 @@ function ChatBody() {
   const [notice, setNotice] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  // Mobile drawer state vs desktop column state are independent: on desktop
+  // the history column starts collapsed so the chat uses the full panel width.
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const sendingRef = useRef(false);
@@ -217,29 +232,57 @@ function ChatBody() {
     activeIdRef.current = activeId;
   }, [activeId]);
 
+  // Logout / session change unmounts ChatBody: cancel in-flight SSE so no
+  // request keeps writing into a torn-down user context.
+  useEffect(() => () => streamAbortRef.current?.abort(), []);
+
+  /**
+   * An AI 401 alone is not proof the main session ended (CSRF, stale cookie
+   * path, provider mapping). Ask the authoritative /api/auth/me before
+   * turning any AI error into a main-site sign-in prompt; AI errors must
+   * never clear a valid main session.
+   */
+  const classifyFailure = useCallback(
+    async (result: AccountFailure): Promise<AccountFailure> => {
+      if (result.status !== 401 && result.code !== "unauthorized") return result;
+      const me = await accountMe();
+      if (!me.ok && me.code === "unauthorized") {
+        void refreshAccount();
+        return { ...result, code: "unauthorized" };
+      }
+      return {
+        ok: false,
+        code: "ai_session_unverified",
+        message: "The AI service could not verify your session. Your account is still signed in — please try again.",
+        status: 0,
+      };
+    },
+    [refreshAccount]
+  );
+
   const refreshConversations = useCallback(async (): Promise<AiConversation[]> => {
     setLoadingConversations(true);
     const result = await aiListConversations();
     setLoadingConversations(false);
     if (!result.ok) {
-      setLoadError(describeFailure(result).text);
+      setLoadError(describeFailure(await classifyFailure(result)).text);
       return [];
     }
     setConversations(result.conversations);
     return result.conversations;
-  }, []);
+  }, [classifyFailure]);
 
   const refreshMessages = useCallback(async (id: string) => {
     setLoadingMessages(true);
     const result = await aiListMessages(id);
     setLoadingMessages(false);
     if (!result.ok) {
-      setLoadError(describeFailure(result).text);
+      setLoadError(describeFailure(await classifyFailure(result)).text);
       return;
     }
     setMessages(result.messages);
     nearBottomRef.current = true;
-  }, []);
+  }, [classifyFailure]);
 
   // Initial load happens when the panel is first opened (the dock mounts this
   // component lazily); reopening later reuses everything already in state.
@@ -291,13 +334,25 @@ function ChatBody() {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }
 
+  const isDesktop = () =>
+    typeof window !== "undefined" &&
+    (window.matchMedia?.("(min-width: 768px)").matches ?? window.innerWidth >= 768);
+
   /** Desktop collapses the sidebar column; mobile opens/closes the drawer. */
   function toggleHistory() {
-    if (typeof window !== "undefined" && window.matchMedia?.("(min-width: 768px)").matches) {
+    if (isDesktop()) {
+      setSidebarOpen(false);
       setSidebarCollapsed((v) => !v);
       return;
     }
+    setSidebarCollapsed(false); // keep desktop column expanded when resizing up
     setSidebarOpen((v) => !v);
+  }
+
+  /** Explicit close/return: never changes activeId, messages or server state. */
+  function closeHistory() {
+    setSidebarOpen(false);
+    if (isDesktop()) setSidebarCollapsed(true);
   }
 
   /** Friendly, non-technical explanation for a persisted failed message. */
@@ -502,7 +557,7 @@ function ChatBody() {
     const sameView = pendingViewRef.current === (activeIdRef.current ?? "new");
     pendingViewRef.current = null;
 
-    setSendError(result);
+    setSendError(await classifyFailure(result));
     if (!contentReceived) {
       // Nothing streamed: drop the placeholder, offer the standard retry.
       if (sameView) {
@@ -554,7 +609,7 @@ function ChatBody() {
     pendingViewRef.current = null;
 
     if (!result.ok) {
-      setSendError(result);
+      setSendError(await classifyFailure(result));
       setRetryText(clean);
       setInput(clean); // never lose the draft
       if (sameView) {
@@ -669,7 +724,7 @@ function ChatBody() {
     setDeleting(null);
     setConfirming(null);
     if (!result.ok) {
-      setLoadError(describeFailure(result).text);
+      setLoadError(describeFailure(await classifyFailure(result)).text);
       return;
     }
     if (activeId === id) {
@@ -684,15 +739,16 @@ function ChatBody() {
 
   const failure = sendError ? describeFailure(sendError) : null;
   const activeConversation = conversations.find((c) => c.conversationId === activeId);
+  const historyVisible = sidebarOpen || !sidebarCollapsed;
 
   return (
-    <div className="relative flex min-h-0 flex-1">
+    <div className="relative flex min-h-0 min-w-0 flex-1">
       {/* Mobile history backdrop */}
       {sidebarOpen && (
         <button
           type="button"
           aria-label="Close conversation list"
-          onClick={() => setSidebarOpen(false)}
+          onClick={closeHistory}
           className="absolute inset-0 z-10 bg-slate-900/30 md:hidden"
         />
       )}
@@ -704,9 +760,17 @@ function ChatBody() {
         }`}
         aria-label="Conversation history"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5">
-          <h3 className="text-xs font-semibold text-slate-700">Conversations</h3>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5">
+          <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-700">Conversations</h3>
           <span className="text-xs text-slate-400">{loadingConversations ? "…" : conversations.length}</span>
+          <button
+            type="button"
+            onClick={closeHistory}
+            aria-label="Close conversation history"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {loadingConversations ? (
@@ -773,9 +837,10 @@ function ChatBody() {
             type="button"
             onClick={toggleHistory}
             aria-label="Toggle conversation list"
+            aria-expanded={historyVisible}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
           >
-            {sidebarCollapsed || sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            {historyVisible ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
           <p className="min-w-0 flex-1 truncate text-xs font-medium text-slate-600" aria-label="Current conversation">
             {activeConversation ? `Current: ${activeConversation.title || "Untitled conversation"}` : "New conversation"}

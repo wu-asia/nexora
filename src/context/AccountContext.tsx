@@ -43,25 +43,33 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AccountUser | null>(null);
   const [status, setStatus] = useState<AccountStatus>("loading");
   const mountedRef = useRef(true);
+  const userRef = useRef<AccountUser | null>(null);
+
+  const applyUser = useCallback((next: AccountUser | null, nextStatus: AccountStatus) => {
+    userRef.current = next;
+    if (!mountedRef.current) return;
+    setUser(next);
+    setStatus(nextStatus);
+  }, []);
 
   const refresh = useCallback(async (): Promise<AccountUser | null> => {
     const result = await accountMe();
     if (!mountedRef.current) return null;
     if (result.ok) {
-      setUser(result.user);
-      setStatus("authenticated");
+      applyUser(result.user, "authenticated");
       return result.user;
     }
+    // Only an explicit 401 from the authoritative /api/auth/me endpoint is
+    // proof the main session ended. A transient network/server error must
+    // never log an already signed-in user out (e.g. during a long AI turn).
     if (result.code === "unauthorized") {
-      setUser(null);
-      setStatus("guest");
+      applyUser(null, "guest");
       return null;
     }
-    // Network failure: treat as guest for this render, keep any stored CSRF.
-    setUser(null);
-    setStatus("guest");
+    if (userRef.current) return userRef.current;
+    applyUser(null, "guest");
     return null;
-  }, []);
+  }, [applyUser]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -73,20 +81,18 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   const setSession = useCallback((nextUser: AccountUser, csrfToken?: string) => {
     if (csrfToken !== undefined) setAccountCsrfToken(csrfToken);
-    setUser(nextUser);
-    setStatus("authenticated");
-  }, []);
+    applyUser(nextUser, "authenticated");
+  }, [applyUser]);
 
   const updateUser = useCallback((nextUser: AccountUser) => {
-    setUser(nextUser);
-  }, []);
+    applyUser(nextUser, "authenticated");
+  }, [applyUser]);
 
   const logout = useCallback(async () => {
     await logoutAccount();
     clearAccountCsrfToken();
-    setUser(null);
-    setStatus("guest");
-  }, []);
+    applyUser(null, "guest");
+  }, [applyUser]);
 
   const value = useMemo<AccountContextValue>(
     () => ({ user, status, setSession, updateUser, refresh, logout }),

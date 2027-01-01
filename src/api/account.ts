@@ -116,6 +116,7 @@ export type AccountErrorCode =
   | "ai_quota_exceeded"
   | "ai_provider_unavailable"
   | "ai_provider_auth_error"
+  | "ai_session_unverified"
   | "ai_model_unavailable"
   | "ai_request_timeout"
   | "ai_rate_limited"
@@ -228,6 +229,7 @@ const MESSAGES: Partial<Record<AccountErrorCode, string>> = {
   ai_provider_unavailable: "The AI provider is temporarily unavailable. Please try again shortly.",
   AI_PROVIDER_UNAVAILABLE: "The AI provider is temporarily unavailable. Please try again shortly.",
   ai_provider_auth_error: "The AI service credentials are not valid. Please contact support.",
+  ai_session_unverified: "The AI service could not verify your session. Your account is still signed in — please try again.",
   AI_PROVIDER_AUTH_ERROR: "The AI service credentials are not valid. Please contact support.",
   ai_model_unavailable: "The selected AI model is temporarily unavailable. Please try again.",
   AI_MODEL_UNAVAILABLE: "The selected AI model is temporarily unavailable. Please try again.",
