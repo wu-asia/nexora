@@ -8,7 +8,7 @@
 
 import { config } from "../config/index.js";
 import { decryptApiKey } from "../utils/aiKeyEncryption.js";
-import { safeProviderFetch } from "../utils/aiUrlGuard.js";
+import { safeProviderFetch, safeProviderFetchStream } from "../utils/aiUrlGuard.js";
 import { AIError, classifyTransportError } from "./errors.js";
 import { getGatewaySnapshot } from "./snapshot.js";
 
@@ -211,6 +211,28 @@ export async function callUpstream(prepared, { path, method = "POST", headers = 
       maxRedirects: 0, // never follow redirects on a credentialed completion POST
     });
     return result;
+  } catch (error) {
+    throw classifyTransportError(error);
+  }
+}
+
+/**
+ * Streaming variant of callUpstream: resolves with the response HEADERS and
+ * an unconsumed body stream (SSE). Same SSRF/IPv4/TLS/timeout controls as the
+ * buffered call; transport failures surface as unified AIErrors.
+ */
+export async function callUpstreamStream(prepared, { path, method = "POST", headers = {}, body = null, timeoutMs, signal }) {
+  const url = `${prepared.provider.base_url.replace(/\/+$/, "")}${path}`;
+  try {
+    return await safeProviderFetchStream(url, {
+      ...prepared.networkOptions,
+      method,
+      headers: { ...prepared.headers, ...headers },
+      body,
+      timeoutMs: Math.min(timeoutMs ?? prepared.timeoutMs, config.aiGatewayTotalTimeoutMs),
+      maxRedirects: 0, // never follow redirects on a credentialed completion POST
+      signal,
+    });
   } catch (error) {
     throw classifyTransportError(error);
   }

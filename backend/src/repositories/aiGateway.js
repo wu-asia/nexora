@@ -20,7 +20,7 @@ export function insertRequestLog(entry) {
           protocol, status, http_status, error_code, error_category,
           prompt_tokens, completion_tokens, total_tokens, latency_ms,
           attempt, is_fallback, streaming, ip_hash, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       entry.request_id ?? null,
@@ -40,6 +40,7 @@ export function insertRequestLog(entry) {
       entry.latency_ms ?? null,
       entry.attempt ?? 1,
       entry.is_fallback ? 1 : 0,
+      entry.streaming ? 1 : 0,
       entry.ip_hash ?? null,
       nowSql()
     );

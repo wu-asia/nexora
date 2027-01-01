@@ -14,7 +14,7 @@ import * as gatewayRepo from "../repositories/aiGateway.js";
 import { AIError } from "./errors.js";
 import { getGatewaySnapshot } from "./snapshot.js";
 import { normalizeChatInput, resolveRouting } from "./modelManager.js";
-import { routeCompletion } from "./routingEngine.js";
+import { routeCompletion, routeCompletionStream } from "./routingEngine.js";
 import { getAiConfigCacheStats } from "./configCache.js";
 import { getCircuitStates } from "./providerManager.js";
 
@@ -99,6 +99,92 @@ export async function completeChat(request = {}) {
         upstream_ms: outcome.latency_ms,
         connect_ms: outcome.result.connect_ms ?? null,
         ttfb_ms: outcome.result.ttfb_ms ?? null,
+      },
+      ambiguous_outcome: false,
+    };
+  } catch (error) {
+    const aiError = error instanceof AIError ? error : new AIError("AI_INTERNAL_ERROR");
+    gatewayRepo.recordGatewayOutcome({
+      requestId,
+      userId: request.userId ?? null,
+      conversationId: request.conversationId ?? null,
+      attempts: aiError.attempts || [],
+      outcome: null,
+      error: aiError,
+    });
+    aiError.requestId = requestId;
+    throw aiError;
+  }
+}
+
+/**
+ * Streaming variant of completeChat (Phase 16). Deltas are forwarded live via
+ * hooks; the ledger is recorded once, when the stream reaches its final state.
+ *
+ * @param {object} request same fields as completeChat
+ * @param {object} hooks { onDelta, onFirstDelta, signal }
+ */
+export async function completeChatStream(request = {}, hooks = {}) {
+  const requestId = request.requestId || randomUUID();
+  const quotaDay = request.quotaDay || new Date().toISOString().slice(0, 10);
+  try {
+    if (!config.aiChatStreamEnabled) {
+      throw new AIError("AI_INVALID_REQUEST", {
+        retryable: false,
+        detail: "streaming_disabled",
+        userMessage: "AI streaming is not enabled.",
+      });
+    }
+    const snapshot = getGatewaySnapshot();
+    const routing = resolveRouting(snapshot);
+    if (!routing.settings.chat_enabled) {
+      throw new AIError("AI_PROVIDER_UNAVAILABLE", {
+        retryable: false,
+        detail: "ai_globally_disabled",
+        userMessage: "AI chat is currently disabled.",
+      });
+    }
+    if (!routing.scheduling_enabled) {
+      throw new AIError("AI_MODEL_UNAVAILABLE", {
+        retryable: false,
+        detail: "no_schedulable_model",
+        userMessage: "No AI model is currently available.",
+      });
+    }
+
+    const input = normalizeChatInput(request, routing);
+    checkUserQuota(request.userId, routing.settings, quotaDay);
+
+    const outcome = await routeCompletionStream({
+      routing,
+      input,
+      requestId,
+      signal: hooks.signal,
+      onDelta: hooks.onDelta,
+      onFirstDelta: hooks.onFirstDelta,
+    });
+    gatewayRepo.recordGatewayOutcome({
+      requestId,
+      userId: request.userId ?? null,
+      conversationId: request.conversationId ?? null,
+      attempts: outcome.attempts,
+      outcome: { model: outcome.model, usage: outcome.result.usage },
+    });
+    return {
+      ok: true,
+      request_id: requestId,
+      content: outcome.result.content,
+      reasoning_content: outcome.result.reasoning_content ?? null,
+      finish_reason: outcome.result.finish_reason,
+      model: outcome.model,
+      usage: outcome.result.usage,
+      attempts: outcome.attempts.map(publicAttempt),
+      latency_ms: outcome.latency_ms,
+      timing: {
+        upstream_ms: outcome.latency_ms,
+        connect_ms: outcome.result.connect_ms ?? null,
+        ttfb_ms: outcome.result.ttfb_ms ?? null,
+        first_delta_ms: outcome.result.first_delta_ms ?? null,
       },
       ambiguous_outcome: false,
     };

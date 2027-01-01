@@ -350,6 +350,132 @@ function requestOnce(target, { method, headers, body, timeoutMs, signal }) {
 }
 
 /**
+ * Streaming variant of requestOnce: resolves as soon as the response HEADERS
+ * arrive and hands the raw response stream to the caller, so SSE events can
+ * be consumed incrementally instead of buffering the whole body.
+ *
+ * The caller owns the stream afterwards: it must consume/destroy it and apply
+ * its own idle timeout. Cancellation during the connect phase still works via
+ * the AbortSignal; after resolve() the caller controls the socket.
+ */
+function requestOnceStream(target, { method, headers, body, timeoutMs, signal }) {
+  return new Promise((resolve, reject) => {
+    const isHttps = target.url.startsWith("https:");
+    const transport = isHttps ? https : http;
+    let connectMs = null;
+    let ttfbMs = null;
+    const startedAt = Date.now();
+    // Same DNS pin as requestOnce (all:true-safe callback shape).
+    const lookup = (_hostname, options, callback) => {
+      if (options && options.all === true) {
+        callback(null, [{ address: target.address, family: target.family }]);
+      } else {
+        callback(null, target.address, target.family);
+      }
+    };
+    const req = transport.request(
+      target.url,
+      {
+        method,
+        headers,
+        lookup,
+        servername: net.isIP(target.hostname) ? undefined : target.hostname,
+        rejectUnauthorized: true,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        ttfbMs = Date.now() - startedAt;
+        cleanupSignal();
+        resolve({
+          status: res.statusCode || 0,
+          headers: res.headers,
+          stream: res,
+          request: req,
+          connectMs,
+          ttfbMs,
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      reject(timeoutError());
+    });
+    req.on("error", (error) => {
+      cleanupSignal();
+      if (error?.code === "ai_provider_timeout" || error?.code === "AI_PROVIDER_TIMEOUT") reject(error);
+      else reject(unreachableError(error));
+    });
+    let connectStartedAt = null;
+    req.on("socket", (socket) => {
+      connectStartedAt = Date.now();
+      socket.once("connect", () => {
+        connectMs = Date.now() - connectStartedAt;
+      });
+      socket.once("secureConnect", () => {
+        connectMs = Date.now() - connectStartedAt;
+      });
+    });
+    let onAbort = null;
+    const cleanupSignal = () => {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        reject(timeoutError());
+        return;
+      }
+      onAbort = () => {
+        req.destroy(timeoutError());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+/**
+ * Streaming outbound fetch with the full SSRF control set (host allowlist,
+ * DNS pin with IPv4 preference, TLS verification). Completion POSTs never
+ * follow redirects (maxRedirects defaults to 0), so this resolves after a
+ * single validated hop; the response stream is returned unconsumed.
+ */
+export async function safeProviderFetchStream(rawUrl, options = {}) {
+  const started = Date.now();
+  const method = options.method || "GET";
+  const timeoutMs = options.timeoutMs || 10000;
+  const maxRedirects = options.maxRedirects ?? 0;
+  if (maxRedirects !== 0) {
+    // Streaming + redirect re-following would leak the authenticated stream;
+    // completion calls must not redirect anyway (callUpstream forces 0).
+    throw blockedError();
+  }
+  const headers = { Accept: "application/json", ...(options.headers || {}) };
+  const body = options.body || null;
+  const target = await validateProviderUrl(rawUrl, {
+    ...options,
+    allowQuery: true,
+  });
+  const response = await requestOnceStream(target, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    signal: options.signal,
+  });
+  return {
+    status: response.status,
+    headers: response.headers,
+    stream: response.stream,
+    request: response.request,
+    finalUrl: target.url,
+    latencyMs: Date.now() - started,
+    connectMs: response.connectMs ?? null,
+    ttfbMs: response.ttfbMs ?? null,
+  };
+}
+
+/**
  * Performs an outbound probe with strict SSRF controls and capped redirects.
  * Returns a non-secret result object safe to send to an Owner console client.
  */

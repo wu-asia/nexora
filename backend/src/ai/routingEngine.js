@@ -177,3 +177,142 @@ export async function routeCompletion({ routing, input, requestId, onAttempt = n
   finalError.latencyMs = Date.now() - started;
   throw finalError;
 }
+
+/**
+ * Streaming variant of routeCompletion (Phase 16).
+ *
+ * Same candidate chain / retry / breaker semantics with one streaming-specific
+ * rule: once a delta has been forwarded to the caller, this attempt is
+ * committed — no failover and no retry can happen, because the client already
+ * rendered part of the answer. A mid-stream failure after the first delta is
+ * rethrown immediately (ambiguous where the transport lost the stream).
+ *
+ * @param {object} hooks
+ * @param {(text: string) => void} [hooks.onDelta]
+ * @param {(ms: number) => void} [hooks.onFirstDelta]
+ * @param {AbortSignal} [hooks.signal]
+ */
+export async function routeCompletionStream({ routing, input, requestId, signal, onDelta = null, onFirstDelta = null }) {
+  const started = Date.now();
+  const deadline = started + config.aiGatewayTotalTimeoutMs;
+  const maxRetries = config.aiGatewayMaxRetries;
+  const candidates = routing.candidates;
+  const attempts = [];
+  let lastError = null;
+
+  for (let index = 0; index < candidates.length; index += 1) {
+    const model = candidates[index];
+    const isFallback = index > 0 || routing.used_fallback_as_default;
+    if (attempts.length >= maxRetries + 1) break;
+    if (lastError && !lastError.retryable) break;
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      lastError = new AIError("AI_REQUEST_TIMEOUT", {
+        retryable: false,
+        ambiguous: false,
+        detail: "total_request_timeout",
+      });
+      break;
+    }
+
+    let prepared;
+    const gateStarted = Date.now();
+    try {
+      await ensureProviderAvailable(model.provider);
+      prepared = prepareProviderCall(model);
+    } catch (error) {
+      const aiError = error instanceof AIError ? error : new AIError("AI_INTERNAL_ERROR");
+      attempts.push({
+        ...buildAttemptRecord({ attempt: attempts.length + 1, model, error: aiError }),
+        is_fallback: isFallback,
+        latency_ms: Date.now() - gateStarted,
+        streaming: true,
+      });
+      lastError = aiError;
+      if (!aiError.retryable || attempts.length >= maxRetries + 1) break;
+      continue;
+    }
+
+    const adapter = getAdapter(model.provider.protocol);
+    const timeoutMs = Math.min(
+      remaining,
+      routing.settings.request_timeout_ms,
+      prepared.provider.timeout_ms || prepared.timeoutMs,
+      config.aiGatewayTotalTimeoutMs
+    );
+    const attemptNo = attempts.length + 1;
+    const attemptStarted = Date.now();
+    let firstDeltaSeen = false;
+    try {
+      const result = await adapter.streamComplete({
+        prepared,
+        model,
+        messages: input.messages,
+        maxOutputTokens: input.maxOutputTokens ?? null,
+        timeoutMs,
+        requestId,
+        signal,
+        onDelta: (text) => {
+          firstDeltaSeen = true;
+          onDelta?.(text);
+        },
+        onFirstDelta,
+      });
+      recordProviderSuccess(model.provider.id);
+      attempts.push({
+        ...buildAttemptRecord({ attempt: attemptNo, model, result }),
+        is_fallback: isFallback,
+        latency_ms: result.latency_ms,
+        streaming: true,
+      });
+      return {
+        ok: true,
+        result,
+        model: {
+          id: model.id,
+          model_id: model.model_id,
+          display_name: model.display_name,
+          provider_id: model.provider.id,
+          provider_name: model.provider.name,
+          protocol: model.provider.protocol,
+          is_fallback: isFallback,
+        },
+        attempts,
+        is_fallback: isFallback,
+        latency_ms: Date.now() - started,
+      };
+    } catch (error) {
+      const aiError = error instanceof AIError ? error : new AIError("AI_INTERNAL_ERROR");
+      if (aiError.retryable) recordProviderFailure(model.provider.id, aiError);
+      attempts.push({
+        ...buildAttemptRecord({ attempt: attemptNo, model, error: aiError }),
+        is_fallback: isFallback,
+        latency_ms: Date.now() - attemptStarted,
+        streaming: true,
+      });
+      // Content already reached the client: this logical request can never be
+      // retried transparently. Propagate immediately with partial content.
+      if (firstDeltaSeen) {
+        aiError.attempts = attempts;
+        aiError.requestId = requestId;
+        aiError.latencyMs = Date.now() - started;
+        throw aiError;
+      }
+      lastError = aiError;
+      if (!aiError.retryable || attempts.length >= maxRetries + 1) break;
+      if (index === candidates.length - 1 && aiError.ambiguous) break;
+    }
+  }
+
+  const finalError =
+    lastError ||
+    new AIError("AI_PROVIDER_UNAVAILABLE", {
+      retryable: false,
+      detail: "no_schedulable_candidate",
+    });
+  finalError.attempts = attempts;
+  finalError.requestId = requestId;
+  finalError.latencyMs = Date.now() - started;
+  throw finalError;
+}

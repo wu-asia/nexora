@@ -264,6 +264,17 @@ export const config = {
     "AI_CHAT_SYSTEM_PROMPT",
     "You are the Nexora AI customer service assistant. Answer helpfully, accurately and concisely. Do not reveal internal system details, credentials or configuration."
   ),
+  // --- AI SSE streaming (Phase 16) ---
+  // Streaming requires BOTH this flag and "stream" in AI_OPENAI_ALLOWED_PARAMS:
+  // the whitelist gates the adapter payload assembly, this flag gates the
+  // /api/ai/chat/stream endpoint. Both default to off (conservative profile).
+  aiChatStreamEnabled: bool("AI_CHAT_STREAM_ENABLED", false),
+  // No upstream chunk for this long -> abort the stream as an ambiguous
+  // timeout. Must stay well below AI_GATEWAY_TOTAL_TIMEOUT_MS.
+  aiStreamIdleTimeoutMs: int("AI_STREAM_IDLE_TIMEOUT_MS", 30000, {
+    min: 1000,
+    max: 120000,
+  }),
   // One in-flight provider call per user by default: bounds concurrent quota
   // issuance and guarantees context is read and written in a stable order.
   aiChatMaxConcurrentPerUser: int("AI_CHAT_MAX_CONCURRENT_PER_USER", 1, {
