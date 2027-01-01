@@ -118,7 +118,7 @@
 
 推送 `master` 触发 Cloudflare Pages 自动构建。**构建验收**：线上 `index.html` 引用 `assets/index-CvG8RPvi.js` 与 `assets/index-BzI2cMOu.css`，与本地 `VITE_API_BASE_URL=https://alexmike.lxi.be npm run build` 产物哈希完全一致（构建命令 `npm run build`、输出 `dist`）。线上 JS（602,007 字节）实测标记：`https://alexmike.lxi.be` ✓、`ai-quota-strip` ✓、`/admin/ai/knowledge` ✓、`/admin/ai/support` ✓、`/admin/ai/quota` ✓、`Outstanding token debt` ✓、`Built-in Nexora prompt` ✓、`chat/stream` ✓；**无任何 `localhost` 或密钥标记**。生产 API Base URL 正确且不含 localhost。
 
-**可用性**：`https://nexora.christina.dpdns.org/` 200、`https://nexora-lfb.pages.dev/` 200；SPA 路由 `/admin/ai/quota`、`/admin/ai/knowledge`、`/admin/ai/support`、`/ai-chat` 均 200 且返回 SPA HTML。13:36 主域名曾出现一次 20s 代理超时（与后端唤醒窗口同期的网络瞬断），随后复测 200；其余静态资源与路由正常。部署 ID 未从当前环境取得（无 API 凭据），未伪称取得。
+**可用性**：`https://nexora.christina.dpdns.org/` 200、`https://nexora-lfb.pages.dev/` 200；SPA 路由 `/admin/ai/quota`、`/admin/ai/knowledge`、`/admin/ai/support`、`/ai-chat` 均 200 且返回 SPA HTML。13:36 主域名曾出现一次 20s 代理超时（与后端唤醒窗口同期的网络瞬断），随后复测 200；14:13–14:15 最终复测时本地出口代理再次间歇性 TLS 握手失败/超时（主域名 3 次中 2 次 200、1 次 000；`pages.dev` 始终 200，同一 JS bundle 已完整取自 pages.dev 验证），判定为**本地验证链路网络瞬断**，非 Cloudflare/Pages 发布失败；其余静态资源与路由正常。部署 ID 未从当前环境取得（无 API 凭据），未伪称取得。
 
 ## 7. 生产功能验收
 
