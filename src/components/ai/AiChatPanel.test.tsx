@@ -913,8 +913,8 @@ describe("AI chat dock and fixed panel (section 13)", () => {
     );
     await openPanel(user);
     await user.click(screen.getByRole("button", { name: "Toggle conversation list" }));
-    expect(screen.getByRole("button", { name: "Close conversation list" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Close conversation list" }));
+    expect(screen.getByRole("button", { name: "Close conversation history" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close conversation history" }));
 
     await user.type(screen.getByLabelText("Message"), "Stop soon");
     await user.click(screen.getByRole("button", { name: "Send" }));
