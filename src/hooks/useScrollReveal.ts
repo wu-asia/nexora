@@ -7,7 +7,13 @@ import { useEffect, useRef, useState } from "react";
  */
 export function useScrollReveal() {
   useEffect(() => {
-    const elements = document.querySelectorAll(".reveal");
+    // Pages such as Contact first render a session-loading placeholder and
+    // only mount their `.reveal` content after AccountProvider resolves. A
+    // one-time querySelectorAll on mount would leave that content permanently
+    // at opacity 0; watch for newly inserted reveal nodes as well.
+    const revealPending = () => {
+      document.querySelectorAll(".reveal:not(.is-visible)").forEach((el) => observer.observe(el));
+    };
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -26,9 +32,14 @@ export function useScrollReveal() {
       { threshold: 0.1, rootMargin: "0px 0px -60px 0px" }
     );
 
-    elements.forEach((el) => observer.observe(el));
+    revealPending();
+    const mutations = new MutationObserver(() => revealPending());
+    mutations.observe(document.body, { childList: true, subtree: true });
 
-    return () => observer.disconnect();
+    return () => {
+      mutations.disconnect();
+      observer.disconnect();
+    };
   }, []);
 }
 

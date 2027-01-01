@@ -538,7 +538,7 @@ function ChatBody() {
     clean,
     conversationIdAtSend,
     sentAt,
-    skipUserBubble,
+    skipUserBubble: _skipUserBubble,
   }: {
     clean: string;
     conversationIdAtSend: string | null;
@@ -650,9 +650,10 @@ function ChatBody() {
    */
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter") return;
+    const nativeEvent = event.nativeEvent as globalThis.KeyboardEvent;
     const composing =
-      event.isComposing ||
-      (event.nativeEvent as KeyboardEvent | undefined)?.isComposing === true ||
+      (event as unknown as globalThis.KeyboardEvent).isComposing === true ||
+      nativeEvent?.isComposing === true ||
       event.keyCode === 229;
     if (composing || event.shiftKey) return;
     event.preventDefault();

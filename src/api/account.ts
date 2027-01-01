@@ -416,14 +416,7 @@ export interface AiChatMessage {
   /** Client-only fields for locally appended (optimistic) messages. */
   localOnly?: boolean;
   clientWaitMs?: number;
-  timing?: {
-    prepare_ms: number | null;
-    upstream_ms: number | null;
-    connect_ms: number | null;
-    ttfb_ms: number | null;
-    persist_ms: number | null;
-    total_ms: number | null;
-  } | null;
+  timing?: AiChatTiming | null;
 }
 
 export interface AiChatTiming {
@@ -585,7 +578,11 @@ export async function aiChatStream(
     let sawCancelled = false;
     let sawTruncated = false;
     let requestId: string | null = null;
-    let errorEvent: { code: string; message: string; retryable: boolean; ambiguous: boolean } | null = null;
+    // Holder object avoids TypeScript's control-flow narrowing a `let` captured
+    // by `dispatch()` down to `null` at the post-loop check.
+    const errorHolder: {
+      event: { code: string; message: string; retryable: boolean; ambiguous: boolean } | null;
+    } = { event: null };
 
     const dispatch = (raw: string) => {
       let eventName = "message";
@@ -607,8 +604,8 @@ export async function aiChatStream(
       if (eventName === "cancelled") sawCancelled = true;
       if (eventName === "message_complete") sawTruncated = data.truncated === true;
       if (eventName === "done") sawTerminal = true;
-      if (eventName === "error" && !errorEvent) {
-        errorEvent = {
+      if (eventName === "error" && !errorHolder.event) {
+        errorHolder.event = {
           code: typeof data.code === "string" ? data.code : "AI_INTERNAL_ERROR",
           message: typeof data.message === "string" ? data.message : "",
           retryable: data.retryable === true,
@@ -639,8 +636,8 @@ export async function aiChatStream(
       return { ok: true, cancelled: true, truncated: sawTruncated, requestId };
     }
 
-    if (errorEvent) {
-      const e = errorEvent;
+    if (errorHolder.event) {
+      const e = errorHolder.event;
       return {
         ok: false,
         code: e.code as AccountErrorCode,
@@ -670,7 +667,7 @@ export async function aiChatStream(
     clearTimeout(timeout);
     handlers.signal?.removeEventListener("abort", onExternalAbort);
     try {
-      controller.signal.removeEventListener("abort", onAbortCancel);
+      if (onAbortCancel) controller.signal.removeEventListener("abort", onAbortCancel);
     } catch {
       /* listener may not have been registered */
     }
