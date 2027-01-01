@@ -1,118 +1,129 @@
 # Nexora 生产发布准备报告（仅准备，未执行）
 
 > **授权边界声明**：本报告只形成生产发布方案、备份/迁移/回滚步骤与验收清单。
-> 本任务**未**修改生产数据库、生产 `.env`、LXI 后端、Cloudflare Pages 生产环境，
-> **未**合并或推送 `master`，**未**触发生产部署，**未**读取或输出生产 API Key。
-> 所有生产动作仍需单独明确授权。
+> 本轮**未**修改生产数据库、生产 `.env`、LXI 后端、Cloudflare Pages 生产分支，
+> **未**合并或推送 `master`，**未**触发发布，**未**读取、生成或输出生产 API Key。
+> 所有生产动作仍需单独明确授权后执行。
+> 状态：**PENDING（等待生产授权）**，本地验证已通过。
 
-## 1. 基线确认
+## 1. 基线（本地已核实 / 生产为历史记录）
 
-- 生产前端分支：`master`（当前远端 `faf3b50`）
-- 生产后端：`https://alexmike.lxi.be`，目录 `/workspace/apps/nexora-test`
-- 生产数据库：`/workspace/apps/nexora-data/nexora.db`，当前 Schema **v16**，驱动 `node:sqlite`
-- 本功能分支：`feature/nexora-final-completion`（代码 HEAD `b293369`），包含：
-  - `feature/ai-chat-ui-ux` 的 5 笔第十八阶段 UI/UX 提交（`d137e08..881f226`）
-  - `feature/ai-admin-operations-finalization` 的 AI 管理运营、全站回归修复与测试（`f44726c..e14e169`）
-  - 本轮 AI 客服统一入口、生命周期/认证异常修复、移动端层级修复与稳定性测试（`7dc17fc`、`9effad9`、`b293369`）
-- 目标 Schema：**v17**（新增 Migration 017，纯增量、可重复执行）
-- 测试状态：后端 681/681 PASS、前端 195/195 PASS、`tsc -b --force` 0 error、`vite build` 成功、Chrome 四档精确视口交互验收 PASS（本地 API 夹具）
+- 本地分支：`feature/nexora-final-completion`，基线 HEAD `7ee74a3`，本轮代码提交 `15e8132`（另有文档提交）。
+- 本地领先 `master`：基线时 14 个提交 + 本轮 2 个提交（代码 + 文档）；**未合并、未推送**。
+- 生产前端分支：`master`（历史记录 `faf3b50`）；生产后端 `https://alexmike.lxi.be`（目录 `/workspace/apps/nexora-test`）；生产数据库 `/workspace/apps/nexora-data/nexora.db`（历史记录 Schema **v16**，`node:sqlite`）。本轮未访问生产，部署前须重新确认实际版本与运行状态。
+- 目标 Schema：**v18**（包含 v17 与 v18 两个增量迁移）。
+- 本地验证状态：后端 714/714 PASS、前端 207/207 PASS、`tsc -b --force` 0 error、`vite build` 成功、Chrome 四档视口（Admin 12 项 + Chat 4 项）PASS。
 
-## 2. 生产环境文件变更清单
+## 2. 本轮变更清单（提交 `15e8132`）
 
-### 2.1 后端（部署到 LXI `/workspace/apps/nexora-test`）
+### 2.1 后端新增
+- `backend/src/database/migrations/018_ai_support_knowledge_and_quota_ledger.sql`
+- `backend/src/ai/knowledge.js`、`knowledgeTokenizer.js`、`quota.js`、`usage.js`
+- `backend/src/repositories/aiKnowledge.js`、`aiQuota.js`
+- `backend/src/routes/aiSupportAdmin.js`、`backend/src/services/aiSupportAdmin.js`
+- 测试：`backend/test/ai-phase20-knowledge-admin.test.js`、`ai-phase20-quota-ledger.test.js`、`ai-phase20-migration-recovery.test.js`
 
-新增：
-- `backend/src/database/migrations/017_ai_user_quota_management.sql`
-- `backend/test/ai-phase19-admin-operations.test.js`（可选，仅测试）
+### 2.2 后端修改
+- `backend/src/database/index.js`（注册 v18、更新 `inspectSchema` 表清单、导出 `applyMigrations` 供迁移测试）
+- `backend/src/ai/chatRecovery.js`（恢复结算沿用 usage_source）
+- `backend/src/ai/gateway.js`、`backend/src/ai/adapters/openaiCompatible.js`（额度守卫与 usage 归一化配合）
+- `backend/src/middleware/errorHandler.js`（错误响应携带 `retryAfterSeconds` / `quota` / `debtRecovery`）
+- `backend/src/repositories/aiGateway.js`、`aiChat.js`、`adminPermissions.js`
+- `backend/src/routes/aiAdmin.js`（挂载支持管理子路由）、`aiChat.js`（`GET /chat/quota`）、`adminConsole.js`（审计目标映射）
+- `backend/src/services/aiChat.js`（支持规划、准入/结算、稳定错误码）
+- `backend/src/config/index.js`（相关配置）
+- 同步既有测试的 schema 版本/权限计数/设置计数/上下文预算断言
 
-修改：
-- `backend/src/database/index.js`（注册 v17、更新 `inspectSchema` 表清单）
-- `backend/src/ai/gateway.js`（`checkUserQuota` 使用 `effectiveUserDailyQuota`）
-- `backend/src/repositories/aiGateway.js`（新增 `effectiveUserDailyQuota`）
-- `backend/src/repositories/aiAdmin.js`（新增筛选、P50/P95、趋势、异常、Provider 健康、用户额度仓储）
-- `backend/src/services/aiAdmin.js`（统计/日志/健康扩展、用户额度服务）
-- `backend/src/routes/aiAdmin.js`（新增 3 条 Owner 端点）
-- `backend/src/routes/adminConsole.js`（失败审计目标映射）
+### 2.3 前端新增
+- `src/pages/admin/ai/AdminAiKnowledge.tsx`、`AdminAiSupport.tsx`、`AdminAiQuota.tsx`
+- 测试：`AdminAiKnowledge.test.tsx`、`AdminAiSupport.test.tsx`、`AdminAiQuota.test.tsx`、`src/components/ai/AiChatPanelQuota.test.tsx`
+- 本地验收脚本：`scripts/browser-ai-admin-viewport-check.mjs`
 
-### 2.2 前端（构建并发布到 Cloudflare Pages）
+### 2.4 前端修改
+- `src/api/admin.ts`（Phase 20 类型与端点）、`src/api/account.ts`（额度快照、错误码、`aiChatQuota`）
+- `src/components/ai/AiChatPanel.tsx`（额度条、欠额/阻塞文案、发送禁用、自动刷新、错误映射）
+- `src/components/admin/AdminLayout.tsx`（3 个 Owner-only 导航项）、`src/App.tsx`（3 个路由）
+- `scripts/browser-viewport-check.mjs`（增加额度条夹具与布局检查）
 
-新增：
-- `src/components/admin/ai/AiTrendChart.tsx`
-- `src/pages/admin/ai/AdminAiUsers.tsx`
-- `src/components/admin/ai/AiTrendChart.test.tsx`、`src/hooks/useScrollReveal.test.tsx`、`src/pages/admin/ai/AdminAiOperations.test.tsx`、`src/pages/admin/ai/AdminAiUsers.test.tsx`
-- `src/components/ai/AiChatStability.test.tsx`、`scripts/browser-viewport-check.mjs`（本地验收工具）
+### 2.5 文档
+- `docs/NEXORA_AI_KNOWLEDGE_BASE_REPORT.md`
+- `docs/NEXORA_AI_QUOTA_LEDGER_REPORT.md`
+- `docs/NEXORA_AI_ADMIN_OPERATIONS_REPORT.md`
+- `docs/NEXORA_FINAL_REGRESSION_REPORT.md`
+- `docs/NEXORA_PRODUCTION_RELEASE_READINESS.md`（本文件）
+- `docs/NEXORA_AI_PLATFORM_IMPLEMENTATION_PROGRESS.md`
 
-删除：
-- `src/pages/account/AiChat.tsx`（旧独立入口页，路由改为重定向到首页）
-
-修改：
-- `src/api/admin.ts`、`src/api/account.ts`（含 `ai_session_unverified` 错误码）
-- `src/App.tsx`、`src/components/admin/AdminLayout.tsx`、`src/components/Navbar.tsx`、`src/pages/account/AccountDashboard.tsx`
-- `src/context/AccountContext.tsx`（仅 401 确认才清空主站会话）
-- `src/components/ai/AiChatDock.tsx`（单一圆形悬浮入口、退出登录卸载面板、Portal + body 滚动锁）
-- `src/components/ai/AiChatPanel.tsx`（桌面历史默认收起、移动历史 `×` 返回、AI 401 权威复核、SSE 卸载中止、z-[60] 覆盖层）
-- `src/components/admin/ai/AiUi.tsx`
-- `src/pages/admin/ai/AdminAiDashboard.tsx`、`AdminAiStatistics.tsx`、`AdminAiLogs.tsx`、`AdminAiAccess.test.tsx`
-- `src/hooks/useScrollReveal.ts`（修复 `/contact` 空白缺陷）
-- `src/components/ai/AiChatPanel.test.tsx`、`src/pages/account/AiChat.test.tsx`
-
-### 2.3 数据库迁移清单
+### 2.6 迁移清单
 
 | 版本 | 文件 | 性质 | 影响 |
 | --- | --- | --- | --- |
-| 017 | `017_ai_user_quota_management.sql` | 纯增量、可重复执行 | 新增 `ai_user_quota_overrides`、`ai_user_quota_adjustments` 与 3 个索引；不修改/删除历史数据，不触碰 `ai_usage_events`、`ai_provider_secrets`、`ai_messages` |
+| 017 | `017_ai_user_quota_management.sql` | 纯增量 | `ai_user_quota_overrides`、`ai_user_quota_adjustments` + 索引（若生产仍为 v16 则先执行） |
+| 018 | `018_ai_support_knowledge_and_quota_ledger.sql` | 纯增量、单事务 | 6 张新表、12 个新索引、`ai_chat_quota_reservations` +6 列、`ai_usage_events` +1 列、旧 overrides 复制为 custom 策略、6 个 Owner-only 权限、2 个设置、10 篇文章、63 条规则；**不删表、不改历史行、不触碰 `ai_messages` 内容、不写/改 `ai_usage_events` 历史值** |
 
 ## 3. 备份要求（授权执行前必须完成）
 
-1. 在 LXI 执行一致性备份（在线 WAL 模式使用 SQLite 备份 API 或 `.backup`）：
-   - `PRAGMA integrity_check;` 必须为 `ok`
-   - `PRAGMA foreign_key_check;` 必须为空
-   - 记录 `PRAGMA user_version;`（应为 16）
-2. 将备份文件存至 `/workspace/apps/nexora-data/backups/nexora-v16-<UTC时间戳>.db`，并计算 SHA256 留档。
+1. 在 LXI 以 SQLite 一致性方式备份（在线 WAL 下用备份 API / `.backup` / `VACUUM INTO`，不要只复制活动主文件而丢弃 `-wal`）：
+   - `PRAGMA integrity_check;` 必须为 `ok`；
+   - `PRAGMA foreign_key_check;` 必须为空；
+   - 记录 `PRAGMA user_version;` 与关键表行数（`users`、`ai_usage_events`、`ai_chat_quota_reservations`、`ai_messages`）。
+2. 备份文件存至 `/workspace/apps/nexora-data/backups/nexora-<原版本>-<UTC时间戳>.db` 并记录 SHA256。
 3. 打包当前 `/workspace/apps/nexora-test` 后端代码目录作为代码回滚点。
-4. 记录并保留当前生产 `.env` 的权限与文件大小；**不得读取或输出其中密钥值**。
+4. 记录生产 `.env` 的权限/大小/变量名清单；**不得读取或输出密钥值**。
 
-## 4. 环境变量变更要求
+## 4. 环境变量
 
-**无新增、无修改、无删除**。特别是：
-- `AI_KEY_ENCRYPTION_SECRET`：保持不变，不得重新生成或轮换。
-- Provider 配置与 API Key 由 Admin AI Dashboard 管理，本次不修改。
-- 如部署脚本需要确认，仅比对变量名清单与文件权限，不回显变量值。
+无新增、无修改、无删除。特别是：
+- `AI_KEY_ENCRYPTION_SECRET` 保持不变，不得重新生成或轮换；
+- Provider 配置/API Key 由 Admin 控制台管理，本轮不修改；
+- 新增业务配置（`quota_timezone`、`support_prompt_enabled` 等）由 Migration 018 写入 `ai_settings`，默认 `UTC` / `false`。
 
-## 5. 建议部署顺序（需单独授权后执行）
+## 5. 建议部署顺序（需单独授权）
 
-1. 冻结写入窗口（低峰期），完成第 3 节备份并校验 SHA256。
-2. 上传上述后端文件到 `/workspace/apps/nexora-test`；逐文件核对 SHA256。
-3. 重启后端服务；启动日志应出现 `[db] applied migration 17 (Owner-managed per-user AI quota overrides and adjustment audit)`。
-4. 检查 `/health` 与 `GET /api/admin/console/ai/health`（Owner 会话）：状态与既有配置一致、无 500。
-5. 合并单一 `feature/nexora-final-completion` 到 `master` 并推送，触发 Cloudflare Pages 构建（已包含第十八阶段 UI/UX 与本轮全部修复）。
-6. 校验 CF Pages bundle 包含新端点路径 `/api/admin/console/ai/users` 与 `/quota-adjustments`。
-7. 执行第 6 节验收清单；观察 24 小时错误率与延迟。
+1. 冻结写入窗口（低峰期），完成第 3 节备份并校验 SHA256 与完整性。
+2. 上传提交 `15e8132` 中的后端文件到 `/workspace/apps/nexora-test`，逐文件核对 SHA256；不覆盖生产 `.env`。
+3. 重启后端服务；启动日志应依次出现 `[db] applied migration 17 …`（如当前为 v16）与 `[db] applied migration 18 (Support knowledge base, dual-bucket quota policy and token debt ledger)`；若任一迁移失败，进程应拒绝启动且 `user_version` 保持原值（每个迁移单事务）。
+4. 校验 `/health`、`PRAGMA user_version = 18`、`integrity_check = ok`、`foreign_key_check` 为空。
+5. 前端：合并/发布 `feature/nexora-final-completion` 到生产分支（触发 Cloudflare Pages 构建）。**该合并与发布需另行授权**。
+6. 校验生产前端 bundle 包含新路由与端点路径；校验 `/admin/ai/knowledge`、`/admin/ai/support`、`/admin/ai/quota` 仅 Owner 可见。
+7. 执行第 6 节验收清单并观察 24 小时错误率、延迟与 429/503 比例。
 
 ## 6. 健康检查与验收步骤
 
-- **基础**：`GET /health` 200；`PRAGMA user_version = 17`；`PRAGMA integrity_check = ok`；`foreign_key_check` 为空。
-- **权限**：Owner 可访问 `/api/admin/console/ai/statistics?range=7d`、`/health`、`/logs`、`/users`；普通 Admin 与 Impersonation 会话访问上述端点均 403；错误 CSRF 写请求 403。
-- **统计口径**：`summary.token_basis_consistent === true`；`period.timezone === "UTC"`；P50/P95 不为 0 或虚构值；空数据时前端展示空状态。
-- **隐私**：`/logs` 与 `/users/:id/quota` 响应不含任何对话正文、API Key、Cookie、Session、CSRF 或堆栈。
-- **额度**：在 Owner 界面做一次带唯一 `idempotency_key` 的小额调整，验证 `ai_user_quota_adjustments` 与 `admin_audit_log` 各新增 1 条、`ai_usage_events` 行数不变；重复同键提交返回 `idempotent_replay: true`。
-- **Chat 回归**：普通 Chat 与 SSE 流式各 1 次（如授权真实 API 调用），确认首个 Token 延迟、落库、Reservation Commit、Usage Event 单点记账；Stop 取消后 Reservation 正确释放。
-- **UI**：1440 / 1280 / 768 / 390 四档宽度本地真实 Chrome 验收已完成（PASS，使用本地 API 夹具）；生产真实登录态目视检查仍需在生产授权后执行。重点验证：顶部无 AI Chat 入口、唯一圆形悬浮按钮、桌面历史可收起、移动历史 `×` 返回、移动端关闭按钮不被导航栏遮挡、退出登录后窗口关闭且不删服务端历史。
+- **基础**：`GET /health` 200；`user_version = 18`；`integrity_check = ok`；`foreign_key_check` 空；`ai_knowledge_articles = 10` 篇 published、`ai_scope_rules = 63`、`admin_permissions = 28`。
+- **权限**：Owner 可访问 `/api/admin/console/ai/support/overview`、`/knowledge/articles`、`/scope-rules`、`/quota/global`、`/quota/debts`、`/quota/users`；普通 Admin 与 Impersonation 访问均 403；错误 CSRF 403；`ai.quota.waive` 独立拒绝普通 Admin。
+- **知识库**：Admin 检索测试（不调用 Provider）验证 off-topic 拒绝、handoff 回复、知识命中；新建 draft 不可检索，发布后立即可检索，停用后立即消失；编辑/删除有审计记录。
+- **双水桶与欠额**：`GET /api/ai/chat/quota` 返回正确额度日（UTC 或已配置时区）与重置时间；一次真实 Chat/SSE 请求后 `requests.used +1`、usage 记 1 条、Token 扣减正确；SSE delta 不重复计数；超额度请求完整完成并产生次日 `debt_opening`；次日 `auto_repay` 记录出现。
+- **用户端面板**：显示剩余请求/Token 与重置时间；欠额时显示欠额与预计恢复时间（非普通每日刷新）；被禁止时发送按钮禁用且提示原因。
+- **隐私**：错误与日志响应不含对话正文、API Key、Cookie、Session、CSRF、系统提示词或堆栈；管理端只显示 `u#<id>`。
+- **真实登录态**：生产授权后用真实 Owner 与普通用户各做一次界面验收（1440/1280/768/390）；真机移动端检查软键盘与安全区。
 
 ## 7. 回滚方案
 
-1. **应用回滚（不涉及数据库）**：恢复上一版后端代码目录并重启；前端在 Cloudflare Pages 回滚到上一成功部署。v17 新增表为纯增量，旧版代码不读取它们，因此可安全共存。
-2. **数据库回滚（仅在确认需要撤销迁移时）**：
+1. **应用回滚（不涉及数据库）**：恢复上一版后端代码目录并重启；前端在 Cloudflare Pages 回滚到上一成功部署。v17/v18 为纯增量表/列，旧代码不读取它们，可安全共存（但旧代码的 AI 用量将回到旧规则，新表数据保留）。
+2. **数据库回滚（仅在确认必须撤销迁移时）**：
    - 停止后端写入；
-   - 使用第 3 节 v16 一致性备份恢复 `/workspace/apps/nexora-data/nexora.db`（保留 `-wal`/`-shm` 处理说明，避免覆盖活跃 WAL）；
-   - 校验 `PRAGMA user_version = 16`、`integrity_check = ok` 与关键表行数；
-   - 恢复旧版后端并重启。
-3. **不得**通过删除表、删改审计记录或手工改 `ai_usage_events` 来回滚。
+   - 用第 3 节一致性备份恢复 `/workspace/apps/nexora-data/nexora.db`（同时清理/处理 `-wal`、`-shm`，避免旧 WAL 覆盖恢复文件）；
+   - 校验 `user_version` 恢复为原版本、`integrity_check = ok`、关键表行数一致；
+   - 恢复旧版后端并启动。
+3. **禁止**通过删表、删改审计记录、手改 `ai_usage_events` 或删除欠额/账本记录来“回滚”。
 
-## 8. 风险说明
+## 8. 风险与注意事项
 
-- **Schema 版本跃迁**：生产 v16 → v17 由启动自动迁移；若数据库只读或权限不足，服务将启动失败并保留 v16，需按备份方案处理。
-- **Owner 额度覆盖生效**：新覆盖额度会立即影响 Gateway 配额校验；评审调整值时应避免误将全局默认值设得过低。
-- **前端包体**：主 JS chunk 540.31 kB（gzip 136.07 kB）超过 Vite 500 kB 提示阈值，属既有特征，不影响功能。
-- **真实 Provider 费用**：新增健康检查不自动调用 Provider，仅 Owner 主动点击测试会发起低成本 `/models` 探测；本次未发起任何真实请求。
-- **未在本轮验证的生产项**：真实 Owner/用户生产登录态浏览器目视检查、真机软键盘弹起、生产迁移执行与真实 E2E 验收，均需在生产授权后完成。
+| 风险 | 说明与缓解 |
+| --- | --- |
+| 迁移期间启动失败 | 每个迁移单事务；失败即回滚并拒绝启动，`user_version` 不变；修复后重启可重试（已有测试覆盖部分失败回滚与重试） |
+| 生产当前版本不确定 | 部署前重新确认 `user_version`（可能为 v16 或 v17）；v16 → v18 会连续执行 017 与 018，步骤 3 日志应体现两行 |
+| 欠额阻塞真实用户 | `ai_token_debt` 期间用户无法新发请求直至每日额度偿还；上线前 Owner 可在 `/admin/ai/quota` 查看欠额列表、调整或豁免（需原因与审计）；建议上线前与客服同步口径 |
+| 时区变更边界 | `quota_timezone` 默认 UTC；上线后修改时区可能产生一个边界账期日，属可审计行为，建议固定时区后再开放 |
+| 知识错误/不准确 | 只有 published 文章可见；Owner 可通过检索测试与预览核对，必要时立即停用/编辑，即时生效 |
+| 估算 usage 偏差 | 无 Provider usage 时按估算入账并标注 `usage_source`，可通过人工调整补偿 |
+| 前端包体 | `index-*.js` 约 601 kB（gzip 148 kB），Vite 提示 >500 kB；属既有特征，不影响功能，可后续单独做代码分割 |
+| 真实 Provider 费用 | 本轮未调用真实 API；上线后验收Chat 会产生少量真实 token 费用，需业务确认 |
+| 多实例部署 | 额度与结算依赖 SQLite 单写者事务；部署架构需保持单实例后端，与现状一致 |
+
+## 9. 需单独授权后才能执行的动作
+
+- 推送 `feature/nexora-final-completion` 到远端 / 合并 `master` / 触发 Cloudflare Pages 生产构建；
+- 在生产数据库执行 Migration 017/018（启动即自动执行）；
+- 重启 LXI 生产后端、修改生产 `.env` 或 Provider 配置；
+- 使用真实 Provider 进行生产端到端验收（产生费用）。

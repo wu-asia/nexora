@@ -1,107 +1,93 @@
 # Nexora 全站最终回归与验收报告
 
-> 分支：`feature/nexora-final-completion`（代码 HEAD `b293369`；包含 `feature/ai-chat-ui-ux` 与 `feature/ai-admin-operations-finalization` 的全部成果）
-> 基线：`master = faf3b50`（SSE 生产版本，Schema v16）+ 第十八/十九/二十阶段改动
-> 本报告全部结果来自本轮真实执行；未使用历史测试结果冒充本轮结果，未调用真实 NJFU API，未触碰生产环境。
+> 分支：`feature/nexora-final-completion`；基线 HEAD `7ee74a3`；本轮代码提交 `15e8132` + 文档提交
+> 对照基线：`master = faf3b50`（生产 Schema v16；本地分支已含 v17/v18）
+> 本报告全部结果来自本轮真实执行；未使用历史结果冒充，未调用真实 NJFU API，未触碰生产数据库/生产配置/生产密钥。
 
 ## 1. 测试执行总览
 
 | 项目 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端全量 | `cd backend && npm test` | **681/681 PASS**（0 fail / 0 skip） |
-| 前端全量 | `npm test` | **195/195 PASS**（30 测试文件，0 fail / 0 skip） |
+| 后端全量 | `cd backend && npm test` | **714 / 714 PASS**（75 个测试文件；0 fail / 0 skip） |
+| 前端全量 | `npm test` | **207 / 207 PASS**（34 个测试文件；0 fail / 0 skip） |
 | TypeScript | `npx tsc -b --force` | **0 error** |
-| 生产构建 | `npm run build` | **成功**（`dist/assets/index-*.js` 540.31 kB / gzip 136.07 kB） |
-| ESLint | `npm run lint` | **NOT TESTED**：项目未安装 eslint 且无配置文件；按要求未新增依赖 |
-| 真实浏览器目视检查 | Chrome Headless + CDP（`scripts/browser-viewport-check.mjs`）+ 本地 `vite preview` | **PASS（四档精确视口 + 本地 API 夹具）**；生产真实登录态见第 6 节 NOT TESTED |
+| 生产构建 | `npm run build` | **成功**（`dist/assets/index-*.js` 601.44 kB / gzip 148.49 kB；Vite 既有 >500 kB 提示） |
+| 浏览器：Chat 面板 | `node scripts/browser-viewport-check.mjs http://127.0.0.1:4173` | **4 / 4 视口 PASS**（含额度条渲染、无溢出、历史与关闭交互） |
+| 浏览器：Admin 新页面 | `node scripts/browser-ai-admin-viewport-check.mjs http://127.0.0.1:4173` | **12 / 12 PASS**（3 路由 × 4 视口：无横向溢出、无越界元素、关键内容可见） |
+| ESLint | `npm run lint` | **NOT TESTED**：项目未安装 ESLint / 无配置；按要求不新增依赖 |
 
-## 2. 各业务模块回归结果
+浏览器验收使用本地 `vite preview` + 页面内 fetch 夹具（不访问生产 API）；Chrome 为 Headless CDP 真实渲染与布局测量。
 
-### 2.1 用户系统
-- 注册、邮箱验证、登录/登出、Session 生命周期、CSRF、用户信息、密码修改与重置、用户状态限制、Guest 与注册用户隔离均由现有后端全量测试覆盖并通过（`user-accounts.test.js`、`email-verification.test.js`、`api.test.js`、`user-migration-upgrade.test.js` 等）。
-- 认证边界未改动；本次新增 API 全部位于 Admin Console 中间件链之后。
+## 2. 专项测试明细
 
-### 2.2 Tickets 工单系统
-- 游客提交、邮箱验证、注册用户提交、列表/详情、用户与管理员回复、状态变更、权限控制、历史工单兼容由 `feedback-api.test.js`、`unified-contact-tickets.test.js`、`admin-tickets.test.js`、`contact-proof.test.js` 等覆盖并通过。
-- 未修改工单业务规则。
+### 2.1 知识库与业务边界（`backend/test/ai-phase20-knowledge-admin.test.js`，12 PASS）
+schema v18 / 权限目录 / 种子内容；401/403/CSRF/Impersonation 权限墙；文章 CRUD 生命周期（draft 不可见 → publish 即时可见 → disable 隐藏 → delete 级联）；字段校验与重复 slug；检索测试策略（off-topic / handoff / 混合 / 有知识 / 无知识）；范围规则即时生效与审计；提示词覆盖校验/启用/停用/审计；RAG 不可信参考包装（仅 1 条 system、参考以 user 角色紧随其后、恶意正文不能注入角色、响应不泄露提示词）；draft 永不进入上下文；无关问题确定性回复（0 Provider 调用、0 token、请求计 1 次）；检索失败与“无知识”区分；概览聚合不泄露密钥/正文。
 
-### 2.3 Admin 管理系统
-- Owner / Admin 登录、管理员生命周期、细粒度权限、会话、审计、Impersonation 与 Owner 专属操作由 `admin-*.test.js` 覆盖并通过。
-- 专项复核：
-  - `ai-phase2-admin-api.test.js` + `ai-phase19-admin-operations.test.js`：普通 Admin 调用所有新增 AI 管理端点返回 403；Impersonation 期间返回 403；错误 CSRF 返回 403。
-  - `AdminAiAccess.test.tsx`：普通 Admin 与 Impersonation 下导航隐藏、直达 URL 被 Guard 拦截、`/admin/ai/users` 同样受保护。
+### 2.2 双水桶与欠额（`backend/test/ai-phase20-quota-ledger.test.js`，17 PASS）
+规格案例 1–8 全部在真实 SQLite 事务上验证（详见 `NEXORA_AI_QUOTA_LEDGER_REPORT.md` 第 5 节）；并发预留、同一 Request ID 重试、结算幂等；全局额度/时区校验与审计；用户四态策略；欠额列表/明细/调整/豁免（原因必填、封顶、幂等重放、独立权限）；账本 append-only；HTTP 契约（`ai_token_debt` 429 + `Retry-After` + `debtRecovery` + `quota`、`ai_quota_tokens` 429、`ai_global_quota_exceeded` 503 不插入预留、`GET /api/ai/chat/quota`）。
 
-### 2.4 AI Chat
-- 普通 Chat、SSE Streaming、首个 Token 延迟、Markdown/代码块复制、历史对话、Stop 取消、断线恢复、重试、超时、额度不足、Provider 不可用由既有 `ai-phase4-chat-api.test.js`、`ai-sse-*.test.js`、`ai-phase8-recovery.test.js`、`aiChatPanel.test.tsx`、`SafeMarkdown.test.tsx`、`codeHighlight.test.tsx` 等覆盖并通过。
-- 本次**不重复记账/不重复扣减**回归：`ai-phase19-admin-operations.test.js` 验证额度调整不写入 `ai_usage_events`；Gateway `checkUserQuota()` 通过 `effectiveUserDailyQuota()` 读取覆盖额度，达到额度时拒绝请求且不发起 Provider 调用（mock upstream 调用计数不变）。
-- Reservation / Commit / Release 与 SSE 事件兼容性未改动，既有测试全部通过。
-- 新增 `AiChatStability.test.tsx` 13/13 PASS：统一单一入口、面板 Portal 与滚动锁、SSE/超时/取消/断线/403/Provider 认证失败均不清除主站 Session、AI 401 复核 `/api/auth/me`、主动退出关闭并卸载面板且不删服务端历史、重新登录恢复、桌面历史收起、移动历史 `×` 返回原对话；详见 `docs/NEXORA_AI_CHAT_STABILITY_REPORT.md`。
+### 2.3 迁移与备份恢复（`backend/test/ai-phase20-migration-recovery.test.js`，4 PASS）
+v17 → v18 增量升级与数据保留；重复启动/重复迁移幂等；部分失败事务整体回滚并可重试；`VACUUM INTO` 备份 + 文件替换恢复（欠额保留、备份后变更消失、次日自动偿还与恢复可用）。
 
-### 2.5 数据库与迁移
-- 现有 001–016 迁移顺序、兼容性、唯一约束、外键与事务边界全部通过迁移升级测试（14 个测试文件版本断言已同步至 v17）。
-- 新增 017 迁移：`ai-phase19-admin-operations.test.js` 验证 v17、表结构、索引、`integrity_check = ok`、重复执行幂等；`driver-contract.test.js` 29/29 PASS，覆盖 `better-sqlite3` 与 `node:sqlite` 双驱动。
+### 2.4 前端新增测试（4 文件，12 PASS）
+`AdminAiKnowledge.test.tsx`（3）、`AdminAiSupport.test.tsx`（3）、`AdminAiQuota.test.tsx`（3）、`AiChatPanelQuota.test.tsx`（3）：列表/预览/检索测试/停用/新建；提示词启用保存、规则停用/新增；全局额度保存、用户策略提交、Token 调整、欠额豁免；额度条展示、`ai_token_debt` 阻塞提示与发送禁用、禁用快照提示。
 
-## 3. 权限与安全检查
+## 3. 全站回归覆盖
 
-| 检查项 | 结论与证据 |
-| --- | --- |
-| XSS | 前端 Markdown 使用纯 React 节点，无 `dangerouslySetInnerHTML`；所有新页面均为 React 文本渲染，无 HTML 注入点 |
-| CSRF | 所有写请求继承 `requireAdminCsrf` + Origin 校验 + `requireJsonBody`；专项测试错误 CSRF 403 |
-| SQL Injection | 所有新增查询均使用参数化绑定；排序字段使用白名单 `LOG_SORT_COLUMNS` |
-| SSRF | `aiUrlGuard` 未改动：主机白名单、DNS Pinning、IPv4 优选、私网/环回拦截、重定向阻断、TLS/SNI、超时控制保持完整；`ai-phase2-ssrf.test.js`、`ai-ipv4-outbound.test.js`、`ai-sse-stream-guard.test.js` 全部通过 |
-| CORS | 显式 Origin 白名单 + 凭据仅限白名单；`securityHeaders` 设置 no-store / nosniff / no-referrer / DENY |
-| Session / Cookie | HttpOnly Cookie、管理员会话与 Impersonation 独立 Cookie、过期清理；未读取或输出任何 Cookie |
-| 权限绕过 / IDOR | 用户对话归属由 `user_id` 在 SQL 层强制；AI 管理端点均 `requireOwner` + `ownerOnly` 权限双校验；用户额度详情仅返回脱敏 `u#<id>`，无对话正文 |
-| 敏感信息泄露 | 日志白名单字段测试断言响应不含 `PRIVATE_CONVERSATION_TITLE`、测试密钥、`nexora_admin`、`csrf`、`ciphertext`；错误处理器仅返回通用消息，堆栈仅服务器日志 |
-| 速率限制 / 并发 | 既有 `rateLimit.test.js` 与 Reservation 事务测试通过；额度调整通过 SQLite 事务 + `idempotency_key UNIQUE` 防并发重复提交 |
+| 模块 | 结果 | 说明 |
+| --- | --- | --- |
+| 用户系统（注册/验证/登录/会话/CSRF/重置） | PASS | 既有 `user-*`、`email-*`、`api` 等测试全量通过；未改认证边界 |
+| Tickets / Contact / Feedback | PASS | `feedback-*`、`unified-contact-tickets`、`admin-tickets`、`contact-proof` 全量通过；未改业务规则 |
+| Admin（生命周期/权限/会话/审计/Impersonation） | PASS | `admin-*` 全量通过；新增 6 个 Owner-only 权限已同步至权限升级/目录测试（28 个 key） |
+| AI Chat（普通/SSE/取消/恢复/超时/错误） | PASS | `ai-phase4-chat-api`、`ai-sse-*`、`ai-phase8-recovery`、`aiChatPanel.test.tsx` 等通过；新增支持规划与额度条不破坏既有行为 |
+| AI Gateway / Provider / 用量 | PASS | `ai-phase3-*`、`ai-phase19-admin-operations` 等通过；Provider 适配与 URL Guard 未改安全策略 |
+| 历史对话与消息 | PASS | 未改对话表结构（仅新增 reservation/usage 列与新表）；历史消息读取路径不变 |
+| 数据库迁移 | PASS | 001–018 顺序执行；新增 v17/v18 升级测试；`driver-contract` 双驱动通过；`inspectSchema` 表清单更新 |
+| 构建与类型 | PASS | `tsc -b --force` 0 error、`vite build` 成功 |
 
-## 4. 性能与兼容性检查
+## 4. 本轮测试失败定位与修复记录
 
-- **SQLite 执行计划**（隔离临时库 `EXPLAIN QUERY PLAN`）：新增的访问路径均命中索引——
-  - `ai_request_logs.created_at` → `idx_ai_request_logs_created`（含覆盖索引聚合）
-  - `request_id` → `idx_ai_request_logs_request_id`
-  - `user_id + streaming + status` → `idx_ai_request_logs_user_created`
-  - `ai_usage_events(user_id, quota_day)` → `idx_ai_usage_user_day`
-  - `ai_user_quota_overrides.user_id` → 主键；`idempotency_key` → 唯一索引
-  - P50/P95 窗口函数使用索引范围扫描 + 临时 B-Tree 排序，无全表扫描。
-- **趋势聚合上限**：日志按日聚合最多 366 天、趋势图最多展示最近 31 天，日志分页上限 100 条/页，用户列表上限 200 条，明细列表上限 100 条，避免无界查询与前端重渲染。
-- **无自动 Provider 探测**：Provider 健康检查由既有日志派生，不会自动消耗 Token；未进行任何压力测试或批量上游调用。
-- **前后端兼容性**：`src/api/admin.ts` 新增类型与端点与后端响应字段逐项对齐；`AdminAiDashboard.test.tsx` 的旧 NULL 延迟断言继续通过（向后兼容）。
+1. **配额案例 5b/5c/6b 断言与数据问题**：`bucketForDay` 实际返回 `null` 而非 `undefined`（修正断言）；无效 `Symbol.iterator` 断言改为 `policy.token_source === "unlimited"`；并发测试 `request_id` 与前一测试冲突（改用独立前缀）。
+2. **案例 7（跨日策略切换）**：当日（D1）在用户切为 `custom 1000` 后，当日桶 allowance 按当前有效策略更新，余额变为 `1000 − 12000 = −11000`，次日 `debt_opening = 11000`。确认这是“当日 allowance 随有效策略更新、历史发放与债务不改写”的设计行为，重写测试断言并保留 `policy_change` 账本。
+3. **案例 8a（请求次数计价）**：期望请求计数 4 实际 3。实现改为 `BILLABLE_PREDICATE = reserved|committed|failed OR (released AND charged_tokens > 0)`：客户端取消但已产生部分消耗仍计一次请求，pre-provider 零消耗释放不计；保持断言 4 并新增对应逻辑说明。
+4. **案例 8b（恢复结算 usage_source）**：`chatRecovery` 原先传 `event_type`（`error`），改为读取 usage event 的 `usage_source` 并在缺失时回退 `recovery_no_usage`；测试期望同步为 `provider`。
+5. **欠额豁免后 `blocked` 形态**：全额豁免后余额为 0 且不再有欠额，阻塞原因为 `token_quota` 而非 `token_debt`；修正断言并追加“再调整 +1000 后可正常准入”的验证，证明 `token_debt` 拦截确已解除。
+6. **迁移测试规则计数**：seed 实际为 allow 28 / off_topic 16 / handoff 19（共 63），初始预期 15/20 有误，按真实迁移更新断言。
+7. **HTTP 全局上限测试误走 Provider 路径（503 `AI_MODEL_UNAVAILABLE`）**：测试直接用 SQL 改 `ai_settings` 绕过了网关设置缓存失效。改为通过 Owner API `PUT /api/admin/console/ai/quota/global` 修改与恢复，既验证了缓存即时失效，也验证了 503 `ai_global_quota_exceeded` 且不插入预留行。
+8. **前端测试选择器问题**：预览断言匹配多个元素（改为匹配参考块前缀）；检索测试误匹配多余文本（删除无效断言）；欠额标题多处出现（改用唯一标题 + 正则汇总）；`Daily token limit` 输入框已由详情预填导致输入拼接（先 `clear` 再输入）。
 
-## 5. 本轮已修复的真实问题
+## 5. 浏览器四档视口验收
 
-1. **日期型 `to` 边界漏数据**：`resolvePeriod()` 将 `YYYY-MM-DD` 的 `to` 补齐为 `23:59:59`，否则当天所有行因字符串比较被排除（新增后端测试覆盖）。
-2. **`/contact` 页面在真实浏览器中全空白**：`useScrollReveal()` 仅在挂载时查询一次 `.reveal`，而 Contact 首屏先渲染 `AccountProvider` 的会话加载占位，之后才挂载 `.reveal` 元素，导致内容永久停留在 `opacity: 0`。现增加 `MutationObserver` 监听后续插入的 `.reveal` 节点，并新增回归测试 `useScrollReveal.test.tsx`；修复后真实浏览器截图确认页面正常显示。
-3. **既有 TypeScript 类型错误**：修复 `src/api/account.ts`（流错误 holder 的控制流收窄、`onAbortCancel` 可空监听移除、消息 `timing` 类型统一）与 `src/components/ai/AiChatPanel.tsx`（未使用参数、IME `isComposing` 类型、`first_delta_ms` 字段），使 `tsc -b --force` 达到 0 error；未改变运行时行为。
-4. **既有后端测试硬编码 Schema v16**：同步更新至 v17，保持测试真实反映当前迁移版本。
-5. **AI 客服入口重复、桌面历史无法收起、移动端关闭按钮被导航栏遮挡、历史无返回按钮、退出登录后窗口残留、AI 异常误报主站会话过期**：已在 `7dc17fc` / `9effad9` 修复并建立明确覆盖层层级、认证异常复核与退出登录生命周期清理；13 项稳定性测试与四档真实浏览器验收全部 PASS。
+### 5.1 Admin 新页面（`scripts/browser-ai-admin-viewport-check.mjs`）
 
-## 6. 浏览器兼容性检查（真实浏览器）
+| 路由 | 1440×900 | 1280×800 | 768×1024 | 390×844 |
+| --- | --- | --- | --- | --- |
+| `/admin/ai/knowledge` | PASS（无溢出/内容齐全） | PASS | PASS | PASS（卡片单列堆叠） |
+| `/admin/ai/support` | PASS | PASS | PASS | PASS |
+| `/admin/ai/quota` | PASS（含点击 Inspect 呈现详情） | PASS | PASS | PASS |
 
-### 6.1 四档精确视口（Chrome Headless + CDP）
+每项均检查：页面 `scrollWidth ≤ innerWidth + 1`、`main` 内越界元素数 = 0、关键文案/数据存在（如 `AI knowledge base`、`Built-in Nexora prompt`、`u#12`、`Outstanding token debt`）。
 
-使用 `node scripts/browser-viewport-check.mjs http://127.0.0.1:4173` 对本地生产构建 `vite preview` 进行真实 Chrome 渲染与交互验收（注入本地 API 夹具以模拟已验证用户与对话，避免访问生产 API）：
+### 5.2 Chat 面板与额度条（`scripts/browser-viewport-check.mjs`）
 
-| 视口 | 面板 | 关闭按钮 | 历史返回 `×` | 横向溢出 | 滚动锁 |
-| --- | --- | --- | --- | --- | --- |
-| 1440×900 | 右侧 660×868 | 可点击（未被遮挡） | 可点击，收起 224px 列 | 无 | 打开锁定 / 关闭恢复 |
-| 1280×800 | 右侧 660×768 | 可点击 | 可点击，收起 224px 列 | 无 | 打开锁定 / 关闭恢复 |
-| 768×1024 | 右侧 560×992 | 可点击 | 可点击，收起 192px 列 | 无 | 打开锁定 / 关闭恢复 |
-| 390×844 | 全屏 390×844 | 可点击（顶部导航不遮挡） | 可点击，返回原对话 | 无 | 打开锁定 / 关闭恢复 |
+| 视口 | 额度条 | 面板内 | 横向溢出 | 历史抽屉 / 关闭按钮 |
+| --- | --- | --- | --- | --- |
+| 1440×900 | `Requests left 3 / 5 · Tokens left 7,500 / 10,000 · Resets …` | 是 | 无 | 可点击 / 正常 |
+| 1280×800 | 同上 | 是 | 无 | 可点击 / 正常 |
+| 768×1024 | 同上 | 是 | 无 | 可点击 / 正常 |
+| 390×844 | 同（两行换行，高 54px） | 是 | 无 | 可点击 / 正常 |
 
-四档均确认：导航无 `/ai-chat` 链接、唯一圆形悬浮入口 56×56、面板挂载在 `document.body`（`z-[60]`，`aria-modal`）、历史 `×` 关闭后聊天仍保持打开、关闭面板后悬浮入口恢复。并已人工目视核对 1440 与 390 截图（标题截断、输入区与历史抽屉布局正常）。
+已目视核对 1440 与 390 截图：额度条位于工具栏与滚动区之间，不遮挡输入区与消息；移动端为两行紧凑展示。
 
-### 6.2 其他页面（WorkBuddy Browser，627×762）
+## 6. NOT TESTED / 明确未验证项
 
-`/`、`/admin/login`、`/support`、`/contact`（修复后）、`/about`、`/services` 首屏与正文均正常；旧 `/ai-chat` 已重定向至首页。
+- **生产环境部署、生产数据库迁移（v16 → v18）、生产 LXI 后端重启、Cloudflare Pages 发布**：按授权边界**未执行**，需单独授权（见 `NEXORA_PRODUCTION_RELEASE_READINESS.md`）。
+- **真实 Provider 端到端调用**：未调用真实 NJFU API（本地 mock + 确定性回复），避免产生费用与生产依赖。
+- **生产真实登录态浏览器验收**：浏览器夹具不代表生产真实会话；生产授权后需复验。
+- **真机移动端软键盘弹起**：Headless 无法模拟。
+- **ESLint**：项目未配置，未新增依赖。
+- **高并发压测/长时间疲劳测试**：仅做事务级并发竞争测试（并发预留、重复结算、幂等键），未做多进程/多实例压力测试（部署为单实例 SQLite 写者）。
 
-**NOT TESTED（明确标记）**：
-- **生产真实登录态浏览器目视检查**：本地无生产用户/Owner 凭据，且任务禁止读取生产密钥；四档视口验收使用本地 API 夹具，不代表生产真实会话。Owner `/admin/ai/*` 页面交互由前端专项测试覆盖。
-- **真机软键盘弹起**：Headless 浏览器无法模拟真实移动端软键盘；已采用 `100dvh` + `env(safe-area-inset-*)` + 独立滚动区，真机验证待生产授权后进行。
+## 7. 结论
 
-## 7. 未解决问题与风险
-
-- **无阻塞性未解决问题**。
-- ESLint 未配置（NOT TESTED），项目现有工程体系以 TypeScript 严格检查 + Vitest + Node test runner 为准。
-- 生产构建提示单一 JS chunk 540.31 kB（gzip 136.07 kB）超过 500 kB 警告阈值；属既有构建特征，未在本轮做与任务目标无关的代码拆分。
-- 生产 Schema 当前为 v16，本功能分支需执行 Migration 017 后方可部署；生产迁移需单独授权。
+本地实现与验证范围内，后端 714/714、前端 207/207、类型检查 0 error、构建成功、浏览器 12+4 项视口验收全部通过，无阻塞性未解决问题。生产发布与生产验证未执行，整体交付状态为：**本地 COMPLETE，生产发布 PENDING（等待授权）**。
