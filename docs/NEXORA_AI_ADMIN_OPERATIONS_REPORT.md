@@ -1,6 +1,6 @@
 # Nexora AI 管理与运营完善报告
 
-> 对应分支：`feature/ai-admin-operations-finalization`（基线为 `feature/ai-chat-ui-ux`，含第十八阶段 UI/UX 改造）
+> 对应分支：`feature/nexora-final-completion`（包含 `feature/ai-chat-ui-ux` 与 `feature/ai-admin-operations-finalization` 的全部成果）
 > 本报告仅覆盖本地开发、测试与生产发布准备；未执行任何生产环境变更。
 
 ## 1. 范围与架构原则
@@ -101,4 +101,5 @@
 ## 7. 验证结果
 
 - 后端专项 `backend/test/ai-phase19-admin-operations.test.js`：7/7 PASS（迁移 v17、权限/CSRF/Impersonation、P50/P95 与趋势、异常分类、日志脱敏、Provider 健康零 API 调用、额度调整幂等与审计、Gateway 真实额度拦截）。
-- 后端全量：681/681 PASS；前端全量：185/185 PASS；`tsc -b --force`：0 error；`vite build`：成功。
+- 后端全量：681/681 PASS；前端全量：195/195 PASS（30 测试文件，含新增 `AiChatStability.test.tsx` 13 项）；`tsc -b --force`：0 error；`vite build`：成功（540.31 kB / gzip 136.07 kB）。
+- Owner 权限、对话正文隐私、日志脱敏、Token 账本一致性与额度事务未因 AI Chat 稳定性修复而改变；详见 `docs/NEXORA_AI_CHAT_STABILITY_REPORT.md`。
