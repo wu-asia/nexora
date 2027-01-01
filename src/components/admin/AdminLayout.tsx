@@ -148,6 +148,33 @@ const LINKS: Array<{
     ownerOnly: true,
     group: "AI management",
   },
+  {
+    to: "/admin/ai/knowledge",
+    label: "AI knowledge base",
+    end: false,
+    key: "aiKnowledge",
+    permission: "ai.knowledge.view",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/support",
+    label: "AI support rules",
+    end: false,
+    key: "aiSupport",
+    permission: "ai.prompt.manage",
+    ownerOnly: true,
+    group: "AI management",
+  },
+  {
+    to: "/admin/ai/quota",
+    label: "AI quota & debt",
+    end: false,
+    key: "aiQuota",
+    permission: "ai.quota.view",
+    ownerOnly: true,
+    group: "AI management",
+  },
 ];
 
 function remaining(expiresAt: string): string {

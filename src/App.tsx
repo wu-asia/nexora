@@ -44,6 +44,9 @@ import AdminAiApiKeys from "./pages/admin/ai/AdminAiApiKeys";
 import AdminAiLogs from "./pages/admin/ai/AdminAiLogs";
 import AdminAiStatistics from "./pages/admin/ai/AdminAiStatistics";
 import AdminAiUsers from "./pages/admin/ai/AdminAiUsers";
+import AdminAiKnowledge from "./pages/admin/ai/AdminAiKnowledge";
+import AdminAiSupport from "./pages/admin/ai/AdminAiSupport";
+import AdminAiQuota from "./pages/admin/ai/AdminAiQuota";
 import AiChatDock from "./components/ai/AiChatDock";
 
 /** The console uses its own shell: no public navigation or footer. */
@@ -74,6 +77,9 @@ function AdminRoutes() {
       <Route path="/admin/ai/logs" element={aiPanel(<AdminAiLogs />)} />
       <Route path="/admin/ai/statistics" element={aiPanel(<AdminAiStatistics />)} />
       <Route path="/admin/ai/users" element={aiPanel(<AdminAiUsers />)} />
+      <Route path="/admin/ai/knowledge" element={aiPanel(<AdminAiKnowledge />)} />
+      <Route path="/admin/ai/support" element={aiPanel(<AdminAiSupport />)} />
+      <Route path="/admin/ai/quota" element={aiPanel(<AdminAiQuota />)} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

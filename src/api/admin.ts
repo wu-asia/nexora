@@ -119,6 +119,14 @@ export type AdminErrorCode =
   | "ai_request_timeout"
   | "ai_rate_limited"
   | "ai_quota_exceeded"
+  | "ai_user_disabled"
+  | "ai_token_debt"
+  | "ai_quota_tokens"
+  | "slug_exists"
+  | "rule_exists"
+  | "no_outstanding_debt"
+  | "unlimited_has_no_debt"
+  | "policy_not_applicable"
   | "ai_invalid_request"
   | "ai_internal_error"
   | "unknown";
@@ -182,6 +190,14 @@ const MESSAGES: Partial<Record<AdminErrorCode, string>> = {
   ai_quota_exceeded: "The AI usage limit has been reached.",
   ai_invalid_request: "The AI provider rejected the request parameters.",
   ai_internal_error: "The AI service hit an internal error. Please try again.",
+  slug_exists: "An article with this slug already exists.",
+  rule_exists: "This keyword already exists for that rule type.",
+  no_outstanding_debt: "This user has no outstanding token debt to waive.",
+  unlimited_has_no_debt: "Unlimited accounts do not carry token debt.",
+  policy_not_applicable: "This operation does not apply to the user's current policy.",
+  ai_user_disabled: "AI chat is disabled for this user.",
+  ai_token_debt: "The user has an outstanding token debt.",
+  ai_quota_tokens: "The user's daily token allowance is exhausted.",
 };
 
 function fail(status: number, body: Record<string, unknown> | null): AdminFailure {
@@ -1046,3 +1062,468 @@ export const adminAiAdjustUserQuota = (
   }
 ) =>
   post<AiQuotaAdjustmentResult>(`${AI}/users/${userId}/quota-adjustments`, body);
+
+// --- AI support operations (Phase 20) --------------------------------------
+// Knowledge base, scope rules, prompt override, dual-bucket quota policies and
+// token-debt operations. All endpoints are Owner-only and re-checked on the
+// server; the client types only mirror the safe response shapes.
+
+export type AiQuotaMode = "inherit" | "custom" | "unlimited" | "disabled";
+
+export interface AiSupportOverview {
+  ok: true;
+  checked_at: string;
+  knowledge: {
+    counts: { draft: number; published: number; disabled: number; total: number };
+    categories: Array<{ category: string; count: number }>;
+    indexed_terms: number;
+    index_articles: number;
+  };
+  prompt: {
+    active_source: "owner_override" | "built_in";
+    override_enabled: boolean;
+    override_usable: boolean;
+    built_in_length: number;
+    override_length: number;
+  };
+  scope_rules: { total: number; enabled: number; allow: number; off_topic: number; handoff: number };
+  quota: AiGlobalQuota;
+  verification: {
+    chat_enabled: boolean;
+    prompt_active: boolean;
+    published_articles: number;
+    quota_timezone: string;
+    quota_day: string;
+  };
+}
+
+export interface AiKnowledgeArticle {
+  id: number;
+  slug: string;
+  title: string;
+  category: string;
+  tags: string[];
+  content: string;
+  source: string;
+  source_ref: string | null;
+  source_version: string | null;
+  status: "draft" | "published" | "disabled";
+  review_status: "pending" | "approved" | "rejected";
+  priority: number;
+  terms_indexed_at: string | null;
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+  created_by_admin_id: number | null;
+  updated_by_admin_id: number | null;
+  chat_visible: boolean;
+}
+
+export interface AiKnowledgeListResult {
+  ok: true;
+  articles: AiKnowledgeArticle[];
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+  counts: { draft: number; published: number; disabled: number; total: number };
+  categories: Array<{ category: string; count: number }>;
+  filters: { status: string | null; category: string | null; q: string };
+}
+
+export interface AiKnowledgeArticleResult {
+  ok: true;
+  article: AiKnowledgeArticle;
+  index?: { terms: number };
+}
+
+export interface AiKnowledgePreviewResult {
+  ok: true;
+  article: AiKnowledgeArticle;
+  chat_visible: boolean;
+  reference_preview: string;
+  reference_chars: number;
+}
+
+export interface AiKnowledgeRetrievalResult {
+  ok: true;
+  query: string;
+  plan: { category: string; action: "reply" | "generate"; cited: Array<{ slug: string; title: string }> };
+  category: string;
+  action: "reply" | "generate";
+  reason: string;
+  reply: string | null;
+  matched_keywords: { allow: string[]; off_topic: string[]; handoff: string[] };
+  references: Array<{
+    slug: string;
+    title: string;
+    category: string | null;
+    score: number | null;
+    matched_terms: number | null;
+    excerpt: string;
+  }>;
+  would_call_provider: boolean;
+}
+
+export interface AiKnowledgeInput {
+  slug: string;
+  title: string;
+  category?: string;
+  tags?: string[] | string;
+  content: string;
+  source?: string;
+  source_ref?: string | null;
+  source_version?: string | null;
+  status?: "draft" | "published" | "disabled";
+  review_status?: "pending" | "approved" | "rejected";
+  priority?: number;
+}
+
+export interface AiScopeRule {
+  id: number;
+  kind: "allow_keyword" | "off_topic_keyword" | "handoff_keyword";
+  pattern: string;
+  label: string | null;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AiScopeRuleListResult {
+  ok: true;
+  rules: AiScopeRule[];
+  grouped: Record<"allow_keyword" | "off_topic_keyword" | "handoff_keyword", AiScopeRule[]>;
+  kinds: string[];
+}
+
+export interface AiSupportPrompt {
+  ok: true;
+  active_source: "owner_override" | "built_in";
+  override_enabled: boolean;
+  override_usable: boolean;
+  override_prompt: string;
+  built_in_prompt: string;
+  min_override_length: number;
+  max_prompt_length: number;
+  before?: { active_source: string; override_enabled: boolean };
+}
+
+export interface AiGlobalQuota {
+  daily_requests_per_user: number;
+  daily_tokens_per_user: number;
+  daily_requests_global: number;
+  max_output_tokens: number;
+  quota_timezone: string;
+  chat_enabled: boolean;
+  quota_day: string;
+  next_reset_at: string;
+  retry_after_seconds: number;
+  policies: Record<AiQuotaMode, number>;
+  outstanding_debt_tokens: number;
+  debtors_count: number;
+  supported_timezones: string[];
+}
+
+export interface AiGlobalQuotaResult {
+  ok: true;
+  quota: AiGlobalQuota;
+  changes?: Record<string, { before: unknown; after: unknown }>;
+}
+
+export interface AiQuotaDebtor {
+  user_id: number;
+  user_ref: string;
+  debt_tokens: number;
+  debt_opening_tokens: number;
+  allowance_tokens: number;
+  used_tokens_today: number;
+  latest_day: string;
+  policy_mode: AiQuotaMode;
+  blocked_reason: string | null;
+  days_until_clear: number | null;
+}
+
+export interface AiQuotaDebtsResult {
+  ok: true;
+  summary: {
+    debtors_count: number;
+    total_outstanding_debt_tokens: number;
+    quota_day: string;
+    timezone: string;
+  };
+  debtors: AiQuotaDebtor[];
+  history: Array<{
+    quota_day: string;
+    granted_tokens: number;
+    repaid_tokens: number;
+    waived_tokens: number;
+    adjusted_tokens: number;
+  }>;
+  pagination: { total: number; limit: number; offset: number; has_more: boolean };
+}
+
+export interface AiQuotaToday {
+  quota_day?: string;
+  requests_used: number;
+  requests_limit: number | null;
+  requests_remaining: number | null;
+  requests_unlimited: boolean;
+  tokens_used: number;
+  tokens_allowance: number | null;
+  tokens_balance: number | null;
+  tokens_remaining: number | null;
+  tokens_debt: number;
+  tokens_debt_opening: number;
+  adjustment_tokens: number;
+  waived_tokens: number;
+  tokens_unlimited: boolean;
+}
+
+export interface AiQuotaPolicyView {
+  mode: AiQuotaMode;
+  request_source: string;
+  token_source: string;
+  effective_requests_limit: number | null;
+  effective_tokens_limit: number | null;
+  daily_requests_limit: number | null;
+  daily_tokens_limit: number | null;
+  updated_by_admin_id: number | null;
+  updated_at: string | null;
+}
+
+export interface AiQuotaUserRow {
+  user_id: number;
+  user_ref: string;
+  account_status: string | null;
+  policy_mode: AiQuotaMode;
+  policy: AiQuotaPolicyView;
+  today: AiQuotaToday;
+  blocked: { reason: string } | null;
+  recovery: {
+    kind: string;
+    days_until_clear: number;
+    estimated_at: string;
+    daily_allowance?: number;
+  } | null;
+  resets_at: string | null;
+  timezone: string;
+}
+
+export interface AiQuotaUsersResult {
+  ok: true;
+  users: AiQuotaUserRow[];
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+  filter: string;
+  q: string;
+  global: AiGlobalQuota;
+}
+
+export interface AiQuotaLedgerEntry {
+  id: number;
+  quota_day: string;
+  entry_type: string;
+  amount: number;
+  request_id: string | null;
+  admin_id: number | null;
+  admin_username: string | null;
+  reason: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+}
+
+export interface AiQuotaBucket {
+  quota_day: string;
+  allowance_tokens: number;
+  debt_opening: number;
+  adjustment_tokens: number;
+  waived_tokens: number;
+  used_tokens: number;
+  balance_tokens: number;
+  debt_tokens: number;
+  policy_mode: AiQuotaMode;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AiQuotaReservation {
+  request_id: string;
+  conversation_id: number | null;
+  quota_day: string;
+  status: string;
+  policy_mode: AiQuotaMode | null;
+  daily_requests_limit: number | null;
+  daily_tokens_limit: number | null;
+  charged_tokens: number;
+  usage_source: string | null;
+  release_reason: string | null;
+  settled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiQuotaUserDetail {
+  ok: true;
+  user_id: number;
+  user_ref: string;
+  account_status: string | null;
+  account_created_at: string | null;
+  timezone: string;
+  quota_day: string;
+  resets_at: string | null;
+  policy: AiQuotaPolicyView;
+  today: AiQuotaToday;
+  blocked: { reason: string } | null;
+  recovery: AiQuotaUserRow["recovery"];
+  debt: {
+    outstanding_tokens: number;
+    opening_tokens: number;
+    formed_day: string | null;
+    repaid_total_tokens: number;
+    repaid_entries: number;
+    waived_total_tokens: number;
+    waived_entries: number;
+    adjusted_total_tokens: number;
+    adjusted_entries: number;
+    granted_total_tokens: number;
+    used_total_tokens: number;
+    usage_entries: number;
+  };
+  buckets: AiQuotaBucket[];
+  ledger: AiQuotaLedgerEntry[];
+  reservations: AiQuotaReservation[];
+}
+
+export interface AiQuotaPolicyUpdateResult {
+  ok: true;
+  user_id: number;
+  user_ref: string;
+  before: AiQuotaPolicyView;
+  after: AiQuotaPolicyView;
+  unchanged: boolean;
+  today: {
+    quota_day: string;
+    tokens_debt: number;
+    tokens_balance: number | null;
+    requests_remaining: number | null;
+    blocked: { reason: string } | null;
+  };
+}
+
+export interface AiQuotaAdjustResult {
+  ok: true;
+  user_id: number;
+  user_ref: string;
+  idempotent_replay: boolean;
+  adjustment: {
+    quota_day: string;
+    amount: number;
+    reason: string;
+    idempotency_key: string;
+    entry?: AiQuotaLedgerEntry | null;
+  };
+  today: {
+    quota_day: string;
+    tokens_used: number;
+    tokens_allowance: number | null;
+    tokens_balance: number | null;
+    tokens_debt: number;
+    adjustment_tokens: number;
+  };
+}
+
+export interface AiQuotaWaiveResult {
+  ok: true;
+  user_id: number;
+  user_ref: string;
+  idempotent_replay: boolean;
+  waiver: {
+    quota_day: string;
+    waived_tokens?: number;
+    debt_before_tokens?: number;
+    debt_after_tokens?: number;
+    balance_after_tokens?: number;
+    reason?: string;
+    idempotency_key?: string;
+    entry?: AiQuotaLedgerEntry | null;
+  };
+  today: {
+    quota_day: string;
+    tokens_balance: number | null;
+    tokens_debt: number;
+    waived_tokens: number;
+    blocked: { reason: string } | null;
+  };
+}
+
+export const adminAiSupportOverview = () =>
+  get<AiSupportOverview>(`${AI}/support/overview`);
+
+export const adminAiKnowledgeArticles = (query = "") =>
+  get<AiKnowledgeListResult>(`${AI}/knowledge/articles${query}`);
+export const adminAiKnowledgeArticle = (id: number) =>
+  get<AiKnowledgeArticleResult>(`${AI}/knowledge/articles/${id}`);
+export const adminAiCreateKnowledgeArticle = (body: AiKnowledgeInput) =>
+  post<AiKnowledgeArticleResult>(`${AI}/knowledge/articles`, body);
+export const adminAiUpdateKnowledgeArticle = (id: number, body: Partial<AiKnowledgeInput>) =>
+  put<AiKnowledgeArticleResult>(`${AI}/knowledge/articles/${id}`, body);
+export const adminAiDeleteKnowledgeArticle = (id: number) =>
+  del<{ ok: true; deleted: boolean }>(`${AI}/knowledge/articles/${id}`);
+export const adminAiPreviewKnowledgeArticle = (id: number) =>
+  get<AiKnowledgePreviewResult>(`${AI}/knowledge/articles/${id}/preview`);
+export const adminAiTestKnowledgeRetrieval = (query: string) =>
+  post<AiKnowledgeRetrievalResult>(`${AI}/knowledge/retrieval-test`, { query });
+
+export const adminAiScopeRules = () => get<AiScopeRuleListResult>(`${AI}/scope-rules`);
+export const adminAiCreateScopeRule = (body: {
+  kind: AiScopeRule["kind"];
+  pattern: string;
+  label?: string;
+}) => post<{ ok: true; rule: AiScopeRule }>(`${AI}/scope-rules`, body);
+export const adminAiUpdateScopeRule = (
+  id: number,
+  body: Partial<Pick<AiScopeRule, "pattern" | "label" | "enabled">>
+) => put<{ ok: true; rule: AiScopeRule }>(`${AI}/scope-rules/${id}`, body);
+export const adminAiDeleteScopeRule = (id: number) =>
+  del<{ ok: true; deleted: boolean }>(`${AI}/scope-rules/${id}`);
+
+export const adminAiSupportPrompt = () => get<AiSupportPrompt>(`${AI}/support/prompt`);
+export const adminAiUpdateSupportPrompt = (body: { prompt?: string | null; enabled?: boolean }) =>
+  put<AiSupportPrompt>(`${AI}/support/prompt`, body);
+
+export const adminAiGlobalQuota = () => get<AiGlobalQuotaResult>(`${AI}/quota/global`);
+export const adminAiUpdateGlobalQuota = (
+  body: Partial<
+    Pick<
+      AiGlobalQuota,
+      | "daily_requests_per_user"
+      | "daily_tokens_per_user"
+      | "daily_requests_global"
+      | "max_output_tokens"
+      | "quota_timezone"
+      | "chat_enabled"
+    >
+  >
+) => put<AiGlobalQuotaResult>(`${AI}/quota/global`, body);
+
+export const adminAiQuotaDebts = (query = "") =>
+  get<AiQuotaDebtsResult>(`${AI}/quota/debts${query}`);
+export const adminAiQuotaUsers = (query = "") =>
+  get<AiQuotaUsersResult>(`${AI}/quota/users${query}`);
+export const adminAiQuotaUserDetail = (userId: number) =>
+  get<AiQuotaUserDetail>(`${AI}/quota/users/${userId}`);
+export const adminAiSetQuotaUserPolicy = (
+  userId: number,
+  body: {
+    mode: AiQuotaMode;
+    daily_requests_limit?: number | null;
+    daily_tokens_limit?: number | null;
+    reason?: string;
+  }
+) => put<AiQuotaPolicyUpdateResult>(`${AI}/quota/users/${userId}/policy`, body);
+export const adminAiAdjustQuotaUserTokens = (
+  userId: number,
+  body: { amount: number; reason: string; idempotency_key: string }
+) =>
+  post<AiQuotaAdjustResult>(`${AI}/quota/users/${userId}/token-adjustments`, body);
+export const adminAiWaiveQuotaUserDebt = (
+  userId: number,
+  body: { amount?: number; reason: string; idempotency_key: string }
+) =>
+  post<AiQuotaWaiveResult>(`${AI}/quota/users/${userId}/waive-debt`, body);

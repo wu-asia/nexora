@@ -102,8 +102,8 @@ test.after(async () => {
 
 test("v11 upgrades to v12 with AI tables, owner-only keys and preserved data", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 17);
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(LATEST_VERSION, 18);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
   const report = inspectSchema();
   assert.equal(report.ok, true);
   assert.deepEqual(report.missing, []);
@@ -112,12 +112,12 @@ test("v11 upgrades to v12 with AI tables, owner-only keys and preserved data", a
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM administrators").get().n, 2);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM users WHERE id = ?").get(userId).n, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_sessions").get().n, 1);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_permissions").get().n, 22);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_permissions").get().n, 28);
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM admin_permissions WHERE group_name = 'ai' AND owner_only = 1").get().n,
-    5
+    11
   );
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n, 9);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n, 11);
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM admin_permission_grants WHERE permission_key LIKE 'ai.%'").get().n,
     0,

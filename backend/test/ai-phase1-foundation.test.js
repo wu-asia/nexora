@@ -54,6 +54,12 @@ const AI_PERMISSION_KEYS = [
   "ai.settings.manage",
   "ai.logs.view",
   "ai.usage.view",
+  "ai.knowledge.view",
+  "ai.knowledge.manage",
+  "ai.prompt.manage",
+  "ai.quota.view",
+  "ai.quota.manage",
+  "ai.quota.waive",
 ];
 const AI_TABLES = [
   "ai_providers",
@@ -167,8 +173,8 @@ async function makeAdmin(email, role, { mustChangePassword = false, password = "
 // ---------------------------------------------------------------------------
 
 test("migration 012 applies cleanly and creates all nine tables", () => {
-  assert.equal(LATEST_VERSION, 17);
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(LATEST_VERSION, 18);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
   const report = inspectSchema();
   assert.equal(report.ok, true);
   assert.equal(report.integrity, "ok");
@@ -179,7 +185,7 @@ test("migration 012 applies cleanly and creates all nine tables", () => {
   }
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n,
-    9
+    11
   );
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM ai_provider_secrets").get().n,
@@ -211,7 +217,7 @@ test("re-initialising the database is idempotent and preserves rows", () => {
   closeDb();
 
   db = getDb();
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM ai_providers").get().n,
     1
@@ -222,7 +228,7 @@ test("re-initialising the database is idempotent and preserves rows", () => {
   );
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n,
-    9
+    11
   );
 });
 
@@ -530,8 +536,8 @@ test("migration 012 catalogue and code mirror agree on five owner-only AI keys",
     [...AI_PERMISSION_KEYS].sort()
   );
   assert.ok(rows.every((row) => row.owner_only === 1));
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_permissions").get().n, 22);
-  assert.equal(PERMISSION_DEFINITIONS.length, 22);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_permissions").get().n, 28);
+  assert.equal(PERMISSION_DEFINITIONS.length, 28);
   for (const key of AI_PERMISSION_KEYS) {
     const definition = PERMISSION_DEFINITIONS.find((item) => item.key === key);
     assert.ok(definition && definition.ownerOnly === true && definition.group === "ai");
@@ -561,7 +567,7 @@ test("Owner holds every AI permission without grant rows", async () => {
   });
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.equal(body.permissions.length, 22);
+  assert.equal(body.permissions.length, 28);
   for (const key of AI_PERMISSION_KEYS) assert.ok(body.permissions.includes(key));
 
   const meAdmin = await fetch(`${baseUrl}/api/admin/console/me`, {

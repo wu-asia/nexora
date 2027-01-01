@@ -185,7 +185,7 @@ for (const driver of drivers) {
         .filter((line) => line.startsWith("{"))
         .at(-1);
       assert.deepEqual(JSON.parse(firstJson), {
-        version: 17,
+        version: 18,
         ok: true,
         missing: 0,
         integrity: "ok",
@@ -203,7 +203,7 @@ for (const driver of drivers) {
         .split(/\r?\n/)
         .filter((line) => line.startsWith("{"))
         .at(-1);
-      assert.deepEqual(JSON.parse(secondJson), { version: 17, ok: true });
+      assert.deepEqual(JSON.parse(secondJson), { version: 18, ok: true });
     });
   });
 }

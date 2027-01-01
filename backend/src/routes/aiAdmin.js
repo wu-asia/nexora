@@ -15,6 +15,7 @@ import { requireOwner, requirePermission } from "../middleware/adminRoles.js";
 import { audit } from "../services/audit.js";
 import { AppError } from "../utils/errors.js";
 import * as ai from "../services/aiAdmin.js";
+import supportAdminRoutes from "./aiSupportAdmin.js";
 
 const router = express.Router();
 
@@ -309,6 +310,9 @@ router.get("/health", ...ownerLogs, (req, res, next) => {
     return next(error);
   }
 });
+
+// --- Support knowledge, prompt, quota ledger (Owner only, Phase 20) --------
+router.use(supportAdminRoutes);
 
 // --- User quota management (Owner only) -----------------------------------
 

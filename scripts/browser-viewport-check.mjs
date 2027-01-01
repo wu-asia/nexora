@@ -140,10 +140,19 @@ try {
         { conversationId: "c1", title: "Short title", status: "active", messageCount: 2, totalTokens: 42, model: "deepseek-flash", lastMessageAt: "2026-12-30 10:00:00", createdAt: "2026-12-30 09:00:00", updatedAt: "2026-12-30 10:00:00" },
         { conversationId: "c2", title: "A very long conversation title that should be truncated cleanly on narrow mobile screens without overflowing the history drawer", status: "active", messageCount: 8, totalTokens: 314, model: "deepseek-flash", lastMessageAt: "2026-12-30 11:00:00", createdAt: "2026-12-30 09:00:00", updatedAt: "2026-12-30 11:00:00" },
       ];
+      const QUOTA = {
+        ok: true, quota_day: "2026-12-30", timezone: "UTC",
+        resets_at: "2026-12-31T00:00:00.000Z", retry_after_seconds: 3600,
+        policy_mode: "inherit",
+        requests: { used: 2, limit: 5, remaining: 3, unlimited: false },
+        tokens: { used: 2500, allowance: 10000, balance: 7500, remaining: 7500, debt: 0, unlimited: false },
+        blocked: null, recovery: null, chat_enabled: true, can_send: true,
+      };
       window.fetch = (input, init) => {
         const url = typeof input === "string" ? input : new URL(input).toString();
         if (url.includes("/api/auth/me")) return json(200, { ok: true, user: USER });
         if (url.includes("/api/user/tickets")) return json(200, { ok: true, total: 0, tickets: [] });
+        if (url.includes("/api/ai/chat/quota")) return json(200, QUOTA);
         if (url.includes("/api/ai/conversations/") && url.includes("/messages")) {
           return json(200, { ok: true, conversationId: "c1", messages: [
             { messageId: "m1", role: "user", content: "Hello", status: "completed", model: null, provider: null, promptTokens: null, completionTokens: null, totalTokens: null, latencyMs: null, errorCode: null, createdAt: "2026-12-30 09:00:00", updatedAt: "2026-12-30 09:00:00" },
@@ -200,6 +209,24 @@ try {
     })()`);
 
     const closeOpen = await evaluate(VISIBLE_CHECK("Close AI chat panel"));
+    const quotaStrip = await evaluate(`(() => {
+      const strip = document.querySelector('[data-testid="ai-quota-strip"]');
+      const panel = document.querySelector('[data-testid="ai-chat-panel"]');
+      if (!strip || !panel) return { found: false };
+      const r = strip.getBoundingClientRect();
+      const pr = panel.getBoundingClientRect();
+      const sendBtn = panel.querySelector('button[type="submit"]');
+      return {
+        found: true,
+        text: strip.innerText.replace(/\\s+/g, ' ').trim(),
+        rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+        insidePanel: r.left >= pr.left - 1 && r.right <= pr.right + 1 && r.bottom <= pr.bottom + 1,
+        requests: document.querySelector('[data-testid="ai-quota-requests"]')?.innerText || null,
+        tokens: document.querySelector('[data-testid="ai-quota-tokens"]')?.innerText || null,
+        reset: document.querySelector('[data-testid="ai-quota-reset"]')?.innerText || null,
+        sendDisabled: sendBtn ? sendBtn.disabled : null,
+      };
+    })()`);
     const shotOpen = await screenshot(`${vp.name}-open`);
 
     await evaluate(CLICK("Toggle conversation list"));
@@ -232,6 +259,7 @@ try {
       viewport: vp.name,
       entry,
       panel,
+      quotaStrip,
       closeOpen,
       history,
       historyClose,

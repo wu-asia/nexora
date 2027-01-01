@@ -90,8 +90,8 @@ test.after(() => {
 
 test("v14 upgrades to v15 additively and preserves all existing AI content", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 17);
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(LATEST_VERSION, 18);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
   assert.equal(inspectSchema().ok, true);
   assert.deepEqual(inspectSchema().missing, []);
 
@@ -111,7 +111,7 @@ test("v14 upgrades to v15 additively and preserves all existing AI content", () 
     db.prepare("SELECT value FROM ai_settings WHERE key = 'daily_requests_global'").get().value,
     "1000"
   );
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n, 9);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n, 11);
 
   // One reservation per logical request is enforced by the unique request_id.
   db.prepare(

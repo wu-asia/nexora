@@ -48,6 +48,14 @@ export const PERMISSION_DEFINITIONS = Object.freeze([
   { key: "ai.settings.manage", group: "ai", ownerOnly: true },
   { key: "ai.logs.view", group: "ai", ownerOnly: true },
   { key: "ai.usage.view", group: "ai", ownerOnly: true },
+  // Support knowledge base, prompt and quota ledger (migration 018). Still
+  // reserved for the owner role: ordinary Admins receive no new grants.
+  { key: "ai.knowledge.view", group: "ai", ownerOnly: true },
+  { key: "ai.knowledge.manage", group: "ai", ownerOnly: true },
+  { key: "ai.prompt.manage", group: "ai", ownerOnly: true },
+  { key: "ai.quota.view", group: "ai", ownerOnly: true },
+  { key: "ai.quota.manage", group: "ai", ownerOnly: true },
+  { key: "ai.quota.waive", group: "ai", ownerOnly: true },
 ]);
 
 export const ALL_PERMISSION_KEYS = Object.freeze(

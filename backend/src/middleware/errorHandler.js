@@ -91,6 +91,10 @@ function handle(err, req, res) {
     // the browser-side code reads the body, and a header alone would leave the
     // UI showing "try again" with no useful countdown.
     if (err.retryAfterSeconds) body.retryAfterSeconds = err.retryAfterSeconds;
+    // Public quota state (counts/limits/recovery estimate) so the client can
+    // render the exact block reason without guessing or trusting local state.
+    if (err.quota) body.quota = err.quota;
+    if (err.debtRecovery) body.debtRecovery = err.debtRecovery;
     if (err.details && !config.isProduction) body.details = err.details;
     return res.status(err.status).json(body);
   }

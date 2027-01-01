@@ -33,6 +33,7 @@
 
 import { getDb, transaction } from "../database/index.js";
 import { config } from "../config/index.js";
+import * as quota from "./quota.js";
 
 const RECOVERY_REASON = "startup_recovery_stale_pending";
 
@@ -79,7 +80,7 @@ export function recoverStalePendingChatTurns({ now = new Date() } = {}) {
       const usageEvent = row.request_id
         ? db
             .prepare(
-              "SELECT event_type FROM ai_usage_events WHERE request_id = ? LIMIT 1"
+              "SELECT event_type, usage_source FROM ai_usage_events WHERE request_id = ? LIMIT 1"
             )
             .get(row.request_id)
         : null;
@@ -113,17 +114,29 @@ export function recoverStalePendingChatTurns({ now = new Date() } = {}) {
         continue;
       }
 
-      // Guarded by status='reserved': settled rows (committed/failed/released)
-      // are never touched again, so recovery can never double-release.
-      const reservationUpdate = row.request_id
-        ? db
-            .prepare(
-              `UPDATE ai_chat_quota_reservations
-                  SET status = ?, release_reason = ?, updated_at = ?
-                WHERE request_id = ? AND status = 'reserved'`
-            )
-            .run(reservationStatus, RECOVERY_REASON, nowSql(), row.request_id)
-        : { changes: 0 };
+      // Guarded by status='reserved' inside settleReservation(): settled rows
+      // (committed/failed/released) are never touched again, so recovery can
+      // never double-release or double-charge. Any provider/estimated tokens
+      // already recorded in the usage ledger are carried onto the reservation
+      // (charged_tokens) and mirrored into the token ledger exactly once.
+      let reservationUpdated = false;
+      if (row.request_id) {
+        const evidence = db
+          .prepare(
+            "SELECT COALESCE(SUM(total_tokens), 0) AS tokens FROM ai_usage_events WHERE request_id = ?"
+          )
+          .get(row.request_id);
+        const settlement = quota.settleReservation(row.request_id, {
+          status: reservationStatus,
+          reason: RECOVERY_REASON,
+          usage: { total_tokens: Number(evidence?.tokens ?? 0) },
+          usageSource: usageEvent
+            ? (usageEvent.usage_source ?? usageEvent.event_type)
+            : "recovery_no_usage",
+          now,
+        });
+        reservationUpdated = settlement.settled === true;
+      }
 
       results.push({
         messageId: row.id,
@@ -131,7 +144,7 @@ export function recoverStalePendingChatTurns({ now = new Date() } = {}) {
         userId: row.user_id,
         requestId: row.request_id ?? null,
         reservationStatus,
-        reservationUpdated: reservationUpdate.changes > 0,
+        reservationUpdated,
       });
     }
     return results;

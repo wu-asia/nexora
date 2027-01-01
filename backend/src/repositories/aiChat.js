@@ -190,6 +190,18 @@ export function findRequestLogId(requestId) {
   return row?.id ?? null;
 }
 
+/** Usage event (if any) recorded for one logical request by the Gateway. */
+export function findUsageEventByRequest(requestId) {
+  return (
+    getDb()
+      .prepare(
+        `SELECT total_tokens, prompt_tokens, completion_tokens, usage_source, event_type
+           FROM ai_usage_events WHERE request_id = ? LIMIT 1`
+      )
+      .get(requestId) ?? null
+  );
+}
+
 /** Success: fill the pending assistant message and roll the conversation totals. */
 export function completeAssistantMessage({
   messageId,

@@ -243,10 +243,10 @@ test.after(async () => {
 });
 
 test("migration 017 applies cleanly to v17 with additive tables and indexes", () => {
-  assert.equal(LATEST_VERSION, 17);
+  assert.equal(LATEST_VERSION, 18);
   const inspection = inspectSchema();
   assert.equal(inspection.ok, true);
-  assert.equal(inspection.version, 17);
+  assert.equal(inspection.version, 18);
   assert.equal(inspection.integrity, "ok");
   assert.deepEqual(inspection.missing, []);
   const indexes = db
@@ -258,7 +258,7 @@ test("migration 017 applies cleanly to v17 with additive tables and indexes", ()
   // Re-running migration 017 SQL is idempotent.
   const sql = fs.readFileSync("src/database/migrations/017_ai_user_quota_management.sql", "utf8");
   db.exec(sql);
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
 });
 
 test("new AI operations endpoints enforce Owner-only, CSRF and impersonation boundaries", async () => {

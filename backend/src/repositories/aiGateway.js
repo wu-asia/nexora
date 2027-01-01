@@ -59,6 +59,32 @@ export function effectiveUserDailyQuota(userId, settings) {
       daily_tokens_per_user: settings.daily_tokens_per_user,
     };
   }
+  const policy = getDb()
+    .prepare(
+      `SELECT mode, daily_requests_limit, daily_tokens_limit
+         FROM ai_user_quota_policies
+        WHERE user_id = ?`
+    )
+    .get(userId);
+  if (policy) {
+    if (policy.mode === "unlimited") {
+      return {
+        daily_requests_per_user: Number.MAX_SAFE_INTEGER,
+        daily_tokens_per_user: Number.MAX_SAFE_INTEGER,
+      };
+    }
+    if (policy.mode === "disabled") {
+      return { daily_requests_per_user: 0, daily_tokens_per_user: 0 };
+    }
+    if (policy.mode === "custom") {
+      return {
+        daily_requests_per_user:
+          policy.daily_requests_limit ?? settings.daily_requests_per_user,
+        daily_tokens_per_user: policy.daily_tokens_limit ?? settings.daily_tokens_per_user,
+      };
+    }
+  }
+  // Pre-migration compatibility: read the legacy override table directly.
   const override = getDb()
     .prepare(
       `SELECT daily_requests_per_user, daily_tokens_per_user
@@ -93,8 +119,8 @@ export function insertUsageEvent(entry) {
       `INSERT OR IGNORE INTO ai_usage_events
          (request_id, user_id, conversation_id, message_id, request_log_id,
           provider_id, model_id, event_type, quota_day, prompt_tokens,
-          completion_tokens, total_tokens, estimated_cost_micros, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          completion_tokens, total_tokens, estimated_cost_micros, usage_source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       entry.request_id ?? null,
@@ -110,6 +136,7 @@ export function insertUsageEvent(entry) {
       entry.completion_tokens ?? 0,
       entry.total_tokens ?? 0,
       entry.estimated_cost_micros ?? 0,
+      entry.usage_source ?? null,
       nowSql()
     );
   return result.changes > 0;
@@ -129,7 +156,17 @@ export function estimateCostMicros(model, usage) {
   );
 }
 
-export function recordGatewayOutcome({ requestId, userId, conversationId, attempts, outcome, error }) {
+export function recordGatewayOutcome({
+  requestId,
+  userId,
+  conversationId,
+  attempts,
+  outcome,
+  error,
+  quotaDay = null,
+  usage: usageOverride = null,
+  usageSource: usageSourceOverride = null,
+}) {
   return transaction(() => {
     let lastLogId = null;
     for (const attempt of attempts) {
@@ -141,9 +178,13 @@ export function recordGatewayOutcome({ requestId, userId, conversationId, attemp
       });
       if (attempt.attempt === attempts.length) lastLogId = Number(info.lastInsertRowid);
     }
-    const quotaDay = new Date().toISOString().slice(0, 10);
+    // The quota day is the request's start day, supplied by the caller, so a
+    // request that completes after midnight is still settled to its own day.
+    const day = quotaDay || new Date().toISOString().slice(0, 10);
     const model = outcome?.model ?? null;
-    const usage = outcome?.usage ?? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const usage = outcome?.usage ??
+      usageOverride ?? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const usageSource = outcome?.usage_source ?? usageSourceOverride ?? null;
     return insertUsageEvent({
       request_id: requestId,
       user_id: userId ?? null,
@@ -152,12 +193,36 @@ export function recordGatewayOutcome({ requestId, userId, conversationId, attemp
       provider_id: model?.provider_id ?? null,
       model_id: model?.id ?? null,
       event_type: outcome ? "completion" : "error",
-      quota_day: quotaDay,
+      quota_day: day,
       prompt_tokens: usage.prompt_tokens,
       completion_tokens: usage.completion_tokens,
       total_tokens: usage.total_tokens,
       estimated_cost_micros: outcome ? estimateCostMicros(model, usage) : 0,
+      usage_source: usageSource,
       error_code: error?.code ?? null,
     });
   });
+}
+
+/**
+ * Upgrades a previously recorded zero-token error usage event with an
+ * estimated partial consumption (interpreted cancelled/truncated streams).
+ * Only touches rows that still carry zero tokens, so it is idempotent.
+ */
+export function upgradeEstimatedUsage({ requestId, usage, usageSource }) {
+  if (!requestId || !usage || !(usage.total_tokens > 0)) return false;
+  const result = getDb()
+    .prepare(
+      `UPDATE ai_usage_events
+          SET prompt_tokens = ?, completion_tokens = ?, total_tokens = ?, usage_source = ?
+        WHERE request_id = ? AND total_tokens = 0`
+    )
+    .run(
+      usage.prompt_tokens ?? 0,
+      usage.completion_tokens ?? 0,
+      usage.total_tokens ?? 0,
+      usageSource ?? "estimated_partial",
+      requestId
+    );
+  return result.changes > 0;
 }

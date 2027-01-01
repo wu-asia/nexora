@@ -141,6 +141,15 @@ router.post("/chat/stream", chatRateLimit, async (req, res, next) => {
   }
 });
 
+/** GET /api/ai/chat/quota — server-authoritative quota for the chat panel. */
+router.get("/chat/quota", (req, res, next) => {
+  try {
+    return res.json(aiChat.getMyQuota({ user: req.user }));
+  } catch (error) {
+    return next(error);
+  }
+});
+
 /**
  * GET /api/ai/chat/requests/:requestId/status — recovery lookup (Phase 16).
  * Lets the frontend decide whether a manual retry may resend: completed

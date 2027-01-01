@@ -114,6 +114,9 @@ export type AccountErrorCode =
   | "ai_chat_concurrent_limit"
   | "ai_global_quota_exceeded"
   | "ai_quota_exceeded"
+  | "ai_user_disabled"
+  | "ai_token_debt"
+  | "ai_quota_tokens"
   | "ai_provider_unavailable"
   | "ai_provider_auth_error"
   | "ai_session_unverified"
@@ -141,6 +144,49 @@ export interface AccountFailure {
   retryAfterSeconds?: number;
   /** Stream failures only: the upstream outcome is unknown (never auto-retry). */
   ambiguous?: boolean;
+  /** Server-authoritative quota snapshot returned alongside quota errors. */
+  quota?: AiQuotaSnapshot;
+  /** Present for token-debt blocks: outstanding amount and estimated recovery days. */
+  debtRecovery?: { debt_tokens?: number; days_until_clear?: number } | null;
+}
+
+export interface AiQuotaStatus {
+  quota_day: string;
+  timezone: string;
+  resets_at: string;
+  retry_after_seconds: number;
+  policy_mode: "inherit" | "custom" | "unlimited" | "disabled";
+  requests: {
+    used: number;
+    limit: number | null;
+    remaining: number | null;
+    unlimited: boolean;
+  };
+  tokens: {
+    used: number;
+    allowance: number | null;
+    balance: number | null;
+    remaining: number | null;
+    debt: number;
+    debt_opening?: number;
+    adjustment?: number;
+    waived?: number;
+    unlimited: boolean;
+  };
+  blocked: { reason: string } | null;
+  recovery: {
+    kind: string;
+    days_until_clear: number;
+    estimated_at: string;
+    daily_allowance?: number | null;
+  } | null;
+  chat_enabled?: boolean;
+  can_send?: boolean;
+}
+
+/** `GET /api/ai/chat/quota` returns the status plus server-side capability flags. */
+export interface AiQuotaSnapshot extends AiQuotaStatus {
+  ok?: true;
 }
 
 export type AccountResult<T> = T | AccountFailure;
@@ -238,6 +284,9 @@ const MESSAGES: Partial<Record<AccountErrorCode, string>> = {
   ai_rate_limited: "Too many AI requests. Please wait a moment and try again.",
   AI_RATE_LIMITED: "Too many AI requests. Please wait a moment and try again.",
   AI_QUOTA_EXCEEDED: "Your AI usage limit has been reached. Please try again later.",
+  ai_user_disabled: "AI chat is disabled for this account. Please contact support if you believe this is a mistake.",
+  ai_token_debt: "Your AI token balance is in debt. New messages are blocked until the debt is repaid from future daily allowances.",
+  ai_quota_tokens: "Your daily AI token allowance is used up. Please try again after the next quota reset.",
   ai_invalid_request: "The AI request was rejected. Please rephrase and try again.",
   AI_INVALID_REQUEST: "The AI request was rejected. Please rephrase and try again.",
   ai_internal_error: "The AI service hit an internal error. Please try again.",
@@ -268,6 +317,12 @@ function failure(status: number, body: Record<string, unknown> | null): AccountF
   }
   if (typeof body?.retryAfterSeconds === "number") {
     result.retryAfterSeconds = body.retryAfterSeconds;
+  }
+  if (body?.quota && typeof body.quota === "object") {
+    result.quota = body.quota as AiQuotaSnapshot;
+  }
+  if (body?.debtRecovery && typeof body.debtRecovery === "object") {
+    result.debtRecovery = body.debtRecovery as { debt_tokens?: number; days_until_clear?: number };
   }
   return result;
 }
@@ -439,6 +494,8 @@ export interface AiChatReply {
     content: string;
     model: string | null;
     timing?: AiChatTiming | null;
+    /** Server-authoritative quota snapshot after settlement. */
+    quota?: AiQuotaSnapshot | null;
   };
 }
 
@@ -470,6 +527,9 @@ export const aiSendMessage = (input: {
     true,
     AI_CHAT_TIMEOUT_MS
   );
+
+/** Server-authoritative quota state for the signed-in chat user. */
+export const aiChatQuota = () => get<AiQuotaSnapshot>(`${AI_CHAT}/chat/quota`);
 
 // --- Phase 16: SSE streaming chat -------------------------------------------
 //

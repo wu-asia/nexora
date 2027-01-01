@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   accountMe,
+  aiChatQuota,
   aiChatRequestStatus,
   aiChatStream,
   aiDeleteConversation,
@@ -26,6 +27,7 @@ import {
   type AccountFailure,
   type AiChatMessage,
   type AiConversation,
+  type AiQuotaSnapshot,
   type AiStreamServerEvent,
 } from "../../api/account";
 import SafeMarkdown from "./SafeMarkdown";
@@ -33,6 +35,49 @@ import { useAccount } from "../../context/AccountContext";
 import { formatTicketTime } from "../../lib/ticketFormat";
 
 const MAX_MESSAGE_CHARS = 4000;
+
+function formatTokenCount(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  return new Intl.NumberFormat("en-US").format(value);
+}
+
+function formatQuotaMoment(value: string | null | undefined): string {
+  if (!value) return "the next reset";
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return value;
+  try {
+    return new Date(parsed).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return new Date(parsed).toISOString();
+  }
+}
+
+function blockReasonText(quota: AiQuotaSnapshot): string {
+  const reason = quota.blocked?.reason;
+  const resetAt = formatQuotaMoment(quota.recovery?.estimated_at ?? quota.resets_at);
+  if (reason === "user_disabled") {
+    return "AI chat is disabled for this account. Contact support if you believe this is a mistake.";
+  }
+  if (reason === "user_quota") {
+    return `Today's request limit has been reached. It resets at ${formatQuotaMoment(quota.resets_at)}.`;
+  }
+  if (reason === "token_quota") {
+    return `Today's token allowance is used up. It resets at ${formatQuotaMoment(quota.resets_at)}.`;
+  }
+  if (reason === "token_debt") {
+    const debt = formatTokenCount(quota.tokens.debt);
+    const days = quota.recovery?.days_until_clear;
+    return `New messages are paused while a token debt of ${debt} is repaid from future daily allowances${
+      days ? ` (~${days} day${days === 1 ? "" : "s"})` : ""
+    }. Expected recovery: ${resetAt}. This is not a normal daily reset.`;
+  }
+  return "AI chat is temporarily unavailable for this account.";
+}
 
 interface FailureView {
   text: string;
@@ -59,13 +104,52 @@ function describeFailure(failure: AccountFailure): FailureView {
   if (["ai_provider_auth_error", "AI_PROVIDER_AUTH_ERROR"].includes(code)) {
     return { ...base, retryable: false, text: "The AI service credentials are not valid. Please contact support." };
   }
+  if (code === "ai_user_disabled") {
+    return {
+      ...base,
+      retryable: false,
+      text: "AI chat is disabled for this account. Contact support if you believe this is a mistake.",
+    };
+  }
+  if (code === "ai_token_debt") {
+    const debt = failure.debtRecovery?.debt_tokens ?? failure.quota?.tokens.debt;
+    const days = failure.debtRecovery?.days_until_clear ?? failure.quota?.recovery?.days_until_clear;
+    const resetAt = formatQuotaMoment(failure.quota?.recovery?.estimated_at ?? failure.quota?.resets_at);
+    return {
+      ...base,
+      retryable: false,
+      text: `New messages are paused while your token debt${
+        typeof debt === "number" ? ` of ${formatTokenCount(debt)}` : ""
+      } is repaid from future daily allowances${typeof days === "number" ? ` (~${days} day${days === 1 ? "" : "s"})` : ""}. Expected recovery: ${resetAt}. This is not a normal daily reset.`,
+    };
+  }
+  if (code === "ai_quota_tokens") {
+    const resetAt = formatQuotaMoment(failure.quota?.resets_at);
+    return {
+      ...base,
+      retryable: false,
+      text: `Today's token allowance is used up. It resets at ${resetAt}.`,
+    };
+  }
+  if (code === "ai_quota_exceeded" || code === "AI_QUOTA_EXCEEDED") {
+    const quota = failure.quota;
+    if (quota && (quota.requests.remaining === 0 || quota.blocked?.reason === "user_quota")) {
+      return {
+        ...base,
+        retryable: false,
+        text: `Today's request limit has been reached. It resets at ${formatQuotaMoment(quota.resets_at)}.`,
+      };
+    }
+    const wait = failure.retryAfterSeconds ? ` Try again in ${failure.retryAfterSeconds} seconds.` : " Please try again later.";
+    return { ...base, retryable: false, text: `Your AI usage limit has been reached.${wait}` };
+  }
   if (code === "forbidden" || code === "ai_chat_not_allowed" || status === 403) {
     return { ...base, retryable: false, verify: true, text: "A verified account is required to use AI chat." };
   }
   if (code === "csrf_failed") {
     return { ...base, text: "Security check failed. Refresh the page and try again." };
   }
-  if (status === 429 || ["rate_limited", "ai_chat_concurrent_limit", "ai_quota_exceeded", "AI_QUOTA_EXCEEDED", "ai_rate_limited", "AI_RATE_LIMITED"].includes(code)) {
+  if (status === 429 || ["rate_limited", "ai_chat_concurrent_limit", "ai_rate_limited", "AI_RATE_LIMITED"].includes(code)) {
     const wait = failure.retryAfterSeconds ? ` Try again in ${failure.retryAfterSeconds} seconds.` : " Please wait a moment.";
     return { ...base, text: `Too many requests or your usage limit was reached.${wait}` };
   }
@@ -210,6 +294,7 @@ function ChatBody() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [quota, setQuota] = useState<AiQuotaSnapshot | null>(null);
 
   const sendingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -271,6 +356,34 @@ function ChatBody() {
     setConversations(result.conversations);
     return result.conversations;
   }, [classifyFailure]);
+
+  /**
+   * Quota is informative only on the client — every send is re-checked by the
+   * server. A failed quota read is ignored so a stale/older API build never
+   * blocks the chat workspace; the next send still gets the authoritative
+   * snapshot from the server response or error envelope.
+   */
+  const refreshQuota = useCallback(async () => {
+    const result = await aiChatQuota();
+    if (result.ok) setQuota(result);
+    return result;
+  }, []);
+
+  useEffect(() => {
+    void refreshQuota();
+  }, [refreshQuota]);
+
+  // Refresh automatically when the displayed quota day rolls over.
+  useEffect(() => {
+    if (!quota?.resets_at) return;
+    const ms = Date.parse(quota.resets_at) - Date.now();
+    if (!Number.isFinite(ms)) return;
+    const timer = window.setTimeout(
+      () => void refreshQuota(),
+      Math.min(Math.max(ms + 1000, 1000), 2_147_000_000)
+    );
+    return () => window.clearTimeout(timer);
+  }, [quota?.resets_at, refreshQuota]);
 
   const refreshMessages = useCallback(async (id: string) => {
     setLoadingMessages(true);
@@ -434,6 +547,10 @@ function ChatBody() {
   async function send(text: string) {
     // Ref guard prevents a double click / double submit within the same tick.
     if (sendingRef.current) return;
+    if (quota && (quota.blocked || quota.can_send === false || quota.chat_enabled === false)) {
+      setValidationError(blockReasonText(quota));
+      return;
+    }
     const clean = text.trim();
     if (!clean) {
       setValidationError("Enter a message.");
@@ -516,6 +633,7 @@ function ChatBody() {
               clientWaitMs: Math.round(performance.now() - sentAt),
               ...(event.data.truncated ? { errorCode: "AI_STREAM_TRUNCATED" } : {}),
             });
+            void refreshQuota();
           } else if (event.type === "cancelled") {
             setMessages((prev) => prev.filter((m) => m.messageId !== assistantLocalId));
           }
@@ -535,6 +653,7 @@ function ChatBody() {
         setMessages((prev) => prev.filter((m) => m.messageId !== assistantLocalId));
       }
       void refreshConversations(); // sidebar title/count only, not the chat list
+      void refreshQuota();
       if (result.truncated) {
         setNotice("The reply was cut off upstream — the generated part has been kept.");
       }
@@ -557,7 +676,10 @@ function ChatBody() {
     const sameView = pendingViewRef.current === (activeIdRef.current ?? "new");
     pendingViewRef.current = null;
 
-    setSendError(await classifyFailure(result));
+    const classified = await classifyFailure(result);
+    setSendError(classified);
+    if (classified.quota) setQuota(classified.quota);
+    else void refreshQuota();
     if (!contentReceived) {
       // Nothing streamed: drop the placeholder, offer the standard retry.
       if (sameView) {
@@ -609,7 +731,10 @@ function ChatBody() {
     pendingViewRef.current = null;
 
     if (!result.ok) {
-      setSendError(await classifyFailure(result));
+      const classified = await classifyFailure(result);
+      setSendError(classified);
+      if (classified.quota) setQuota(classified.quota);
+      else void refreshQuota();
       setRetryText(clean);
       setInput(clean); // never lose the draft
       if (sameView) {
@@ -631,6 +756,8 @@ function ChatBody() {
     }
 
     void refreshConversations(); // sidebar title/count only, not the chat list
+    if (result.data.quota) setQuota(result.data.quota);
+    else void refreshQuota();
     if (sameView) {
       setActiveId(result.data.conversationId);
       setMessages((prev) => [
@@ -740,6 +867,9 @@ function ChatBody() {
   const failure = sendError ? describeFailure(sendError) : null;
   const activeConversation = conversations.find((c) => c.conversationId === activeId);
   const historyVisible = sidebarOpen || !sidebarCollapsed;
+  const quotaBlocked = Boolean(
+    quota && (quota.blocked || quota.can_send === false || quota.chat_enabled === false)
+  );
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
@@ -854,6 +984,9 @@ function ChatBody() {
             New
           </button>
         </div>
+
+        {/* Server-authoritative quota summary: remaining requests/tokens, debt and reset */}
+        {quota && <QuotaStrip quota={quota} />}
 
         <div
           ref={scrollBoxRef}
@@ -991,7 +1124,9 @@ function ChatBody() {
                 <button
                   type="button"
                   onClick={submit}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 text-sm font-semibold text-white transition-colors hover:bg-brand-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500"
+                  disabled={quotaBlocked}
+                  title={quotaBlocked && quota ? blockReasonText(quota) : undefined}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 text-sm font-semibold text-white transition-colors hover:bg-brand-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Send className="h-4 w-4" />
                   Send
@@ -1004,6 +1139,70 @@ function ChatBody() {
     </div>
   );
 }
+
+const QuotaStrip = memo(function QuotaStrip({ quota }: { quota: AiQuotaSnapshot }) {
+  const unlimited = quota.policy_mode === "unlimited";
+  const debt = Number(quota.tokens.debt ?? 0);
+  const resetAt = formatQuotaMoment(quota.resets_at);
+  const recoveryAt = formatQuotaMoment(quota.recovery?.estimated_at ?? quota.resets_at);
+  const tokensLeft =
+    quota.tokens.remaining == null ? "∞" : formatTokenCount(Math.max(0, quota.tokens.remaining));
+  return (
+    <div
+      data-testid="ai-quota-strip"
+      className="shrink-0 border-b border-slate-100 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600 sm:px-4"
+    >
+      <div className="mx-auto flex max-w-[720px] flex-wrap items-center gap-x-3 gap-y-1">
+        {unlimited ? (
+          <span>Requests &amp; tokens: unlimited</span>
+        ) : (
+          <>
+            <span data-testid="ai-quota-requests">
+              Requests left{" "}
+              <strong className="font-semibold text-slate-800">
+                {quota.requests.remaining == null ? "—" : formatTokenCount(quota.requests.remaining)}
+              </strong>
+              {quota.requests.limit != null ? ` / ${formatTokenCount(quota.requests.limit)}` : ""}
+            </span>
+            <span data-testid="ai-quota-tokens">
+              Tokens left <strong className="font-semibold text-slate-800">{tokensLeft}</strong>
+              {quota.tokens.allowance != null ? ` / ${formatTokenCount(quota.tokens.allowance)}` : ""}
+            </span>
+          </>
+        )}
+        <span className="text-slate-500" data-testid="ai-quota-reset">
+          Resets {resetAt}
+        </span>
+      </div>
+      {quota.chat_enabled === false && (
+        <p role="status" className="mx-auto mt-1 max-w-[720px] text-amber-700">
+          AI chat is currently disabled. Please try again later.
+        </p>
+      )}
+      {quota.blocked && (
+        <p
+          role="alert"
+          data-testid="ai-quota-blocked"
+          className={`mx-auto mt-1 max-w-[720px] font-medium ${
+            quota.blocked.reason === "user_disabled" ? "text-rose-700" : "text-amber-800"
+          }`}
+        >
+          {blockReasonText(quota)}
+        </p>
+      )}
+      {debt > 0 && quota.blocked?.reason !== "token_debt" && (
+        <p data-testid="ai-quota-debt" className="mx-auto mt-1 max-w-[720px] text-amber-800">
+          Outstanding token debt: <strong className="font-semibold">{formatTokenCount(debt)}</strong> tokens. It is
+          repaid automatically from future daily allowances
+          {quota.recovery?.kind === "debt_repayment"
+            ? ` (~${quota.recovery.days_until_clear} day${quota.recovery.days_until_clear === 1 ? "" : "s"}, expected recovery ${recoveryAt})`
+            : ""}
+          .
+        </p>
+      )}
+    </div>
+  );
+});
 
 const MessageBubble = memo(function MessageBubble({
   message,

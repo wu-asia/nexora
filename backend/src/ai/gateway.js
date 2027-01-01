@@ -17,6 +17,13 @@ import { normalizeChatInput, resolveRouting } from "./modelManager.js";
 import { routeCompletion, routeCompletionStream } from "./routingEngine.js";
 import { getAiConfigCacheStats } from "./configCache.js";
 import { getCircuitStates } from "./providerManager.js";
+import {
+  evaluateTokenStatus,
+  quotaTimeInfo,
+  resolveQuotaPolicy,
+  usedRequestEventsForDay,
+} from "./quota.js";
+import { resolveUsage } from "./usage.js";
 
 function publicAttempt(attempt) {
   return {
@@ -36,11 +43,48 @@ function publicAttempt(attempt) {
 
 function checkUserQuota(userId, settings, quotaDay) {
   if (userId == null) return;
-  const quota = gatewayRepo.effectiveUserDailyQuota(userId, settings);
-  const usage = gatewayRepo.countUserUsageToday(userId, quotaDay);
-  if (usage.requests >= quota.daily_requests_per_user || usage.tokens >= quota.daily_tokens_per_user) {
-    throw new AIError("AI_QUOTA_EXCEEDED", { detail: "daily_quota_exceeded" });
+  const policy = resolveQuotaPolicy(userId, settings);
+  if (policy.mode === "disabled") {
+    throw new AIError("AI_QUOTA_EXCEEDED", {
+      retryable: false,
+      detail: "user_ai_disabled",
+      userMessage: "Your access to the Nexora AI assistant has been disabled. Please contact support.",
+    });
   }
+  if (policy.mode === "unlimited") return;
+
+  const tokens = evaluateTokenStatus(userId, {
+    day: quotaDay,
+    policy,
+    currentDay: quotaDay,
+    materialize: true,
+  });
+  if (tokens.balance <= 0) {
+    if (tokens.debt > 0) {
+      throw new AIError("AI_QUOTA_EXCEEDED", {
+        retryable: false,
+        detail: "token_debt",
+        userMessage:
+          "Your AI usage is paused while a previous token overage is repaid from your daily allowance.",
+      });
+    }
+    throw new AIError("AI_QUOTA_EXCEEDED", {
+      retryable: false,
+      detail: "token_quota_exhausted",
+      userMessage: "Your daily AI token allowance has been used up. Please try again after the daily reset.",
+    });
+  }
+  if (policy.daily_requests_limit != null) {
+    const usedRequests = usedRequestEventsForDay(userId, quotaDay);
+    if (usedRequests >= policy.daily_requests_limit) {
+      throw new AIError("AI_QUOTA_EXCEEDED", { detail: "daily_quota_exceeded" });
+    }
+  }
+}
+
+function startQuotaDay(request) {
+  if (request.quotaDay) return request.quotaDay;
+  return quotaTimeInfo().day;
 }
 
 /**
@@ -57,7 +101,8 @@ function checkUserQuota(userId, settings, quotaDay) {
  */
 export async function completeChat(request = {}) {
   const requestId = request.requestId || randomUUID();
-  const quotaDay = request.quotaDay || new Date().toISOString().slice(0, 10);
+  const quotaDay = startQuotaDay(request);
+  const requestMessages = Array.isArray(request.messages) ? request.messages : [];
   try {
     const snapshot = getGatewaySnapshot();
     const routing = resolveRouting(snapshot);
@@ -80,12 +125,18 @@ export async function completeChat(request = {}) {
     checkUserQuota(request.userId, routing.settings, quotaDay);
 
     const outcome = await routeCompletion({ routing, input, requestId });
+    const resolved = resolveUsage({
+      reported: outcome.result.usage,
+      messages: input.messages,
+      content: outcome.result.content,
+    });
     gatewayRepo.recordGatewayOutcome({
       requestId,
       userId: request.userId ?? null,
       conversationId: request.conversationId ?? null,
       attempts: outcome.attempts,
-      outcome: { model: outcome.model, usage: outcome.result.usage },
+      outcome: { model: outcome.model, usage: resolved.usage, usage_source: resolved.source },
+      quotaDay,
     });
     return {
       ok: true,
@@ -93,7 +144,8 @@ export async function completeChat(request = {}) {
       content: outcome.result.content,
       finish_reason: outcome.result.finish_reason,
       model: outcome.model,
-      usage: outcome.result.usage,
+      usage: resolved.usage,
+      usage_source: resolved.source,
       attempts: outcome.attempts.map(publicAttempt),
       latency_ms: outcome.latency_ms,
       timing: {
@@ -105,6 +157,20 @@ export async function completeChat(request = {}) {
     };
   } catch (error) {
     const aiError = error instanceof AIError ? error : new AIError("AI_INTERNAL_ERROR");
+    const partialContent =
+      typeof aiError.partialContent === "string" ? aiError.partialContent : "";
+    let failureUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    let failureSource = aiError.ambiguous ? "uncertain" : "not_billed";
+    if (partialContent.length > 0) {
+      const estimated = resolveUsage({
+        reported: null,
+        messages: requestMessages,
+        content: partialContent,
+        partial: true,
+      });
+      failureUsage = estimated.usage;
+      failureSource = estimated.source;
+    }
     gatewayRepo.recordGatewayOutcome({
       requestId,
       userId: request.userId ?? null,
@@ -112,6 +178,9 @@ export async function completeChat(request = {}) {
       attempts: aiError.attempts || [],
       outcome: null,
       error: aiError,
+      quotaDay,
+      usage: failureUsage,
+      usageSource: failureSource,
     });
     aiError.requestId = requestId;
     throw aiError;
@@ -127,7 +196,8 @@ export async function completeChat(request = {}) {
  */
 export async function completeChatStream(request = {}, hooks = {}) {
   const requestId = request.requestId || randomUUID();
-  const quotaDay = request.quotaDay || new Date().toISOString().slice(0, 10);
+  const quotaDay = startQuotaDay(request);
+  const requestMessages = Array.isArray(request.messages) ? request.messages : [];
   try {
     if (!config.aiChatStreamEnabled) {
       throw new AIError("AI_INVALID_REQUEST", {
@@ -164,12 +234,18 @@ export async function completeChatStream(request = {}, hooks = {}) {
       onDelta: hooks.onDelta,
       onFirstDelta: hooks.onFirstDelta,
     });
+    const resolved = resolveUsage({
+      reported: outcome.result.usage,
+      messages: input.messages,
+      content: outcome.result.content,
+    });
     gatewayRepo.recordGatewayOutcome({
       requestId,
       userId: request.userId ?? null,
       conversationId: request.conversationId ?? null,
       attempts: outcome.attempts,
-      outcome: { model: outcome.model, usage: outcome.result.usage },
+      outcome: { model: outcome.model, usage: resolved.usage, usage_source: resolved.source },
+      quotaDay,
     });
     return {
       ok: true,
@@ -178,7 +254,8 @@ export async function completeChatStream(request = {}, hooks = {}) {
       reasoning_content: outcome.result.reasoning_content ?? null,
       finish_reason: outcome.result.finish_reason,
       model: outcome.model,
-      usage: outcome.result.usage,
+      usage: resolved.usage,
+      usage_source: resolved.source,
       attempts: outcome.attempts.map(publicAttempt),
       latency_ms: outcome.latency_ms,
       timing: {
@@ -191,6 +268,20 @@ export async function completeChatStream(request = {}, hooks = {}) {
     };
   } catch (error) {
     const aiError = error instanceof AIError ? error : new AIError("AI_INTERNAL_ERROR");
+    const partialContent =
+      typeof aiError.partialContent === "string" ? aiError.partialContent : "";
+    let failureUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    let failureSource = aiError.ambiguous ? "uncertain" : "not_billed";
+    if (partialContent.length > 0) {
+      const estimated = resolveUsage({
+        reported: null,
+        messages: requestMessages,
+        content: partialContent,
+        partial: true,
+      });
+      failureUsage = estimated.usage;
+      failureSource = estimated.source;
+    }
     gatewayRepo.recordGatewayOutcome({
       requestId,
       userId: request.userId ?? null,
@@ -198,6 +289,9 @@ export async function completeChatStream(request = {}, hooks = {}) {
       attempts: aiError.attempts || [],
       outcome: null,
       error: aiError,
+      quotaDay,
+      usage: failureUsage,
+      usageSource: failureSource,
     });
     aiError.requestId = requestId;
     throw aiError;

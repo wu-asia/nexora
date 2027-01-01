@@ -308,12 +308,16 @@ export const openAiCompatibleAdapter = Object.freeze({
       const onAbort = () => {
         // Caller cancellation (client disconnect): destroy quietly; the
         // caller detects this via its own signal and handles the ledger.
+        // Partial content already generated is attached so the Gateway can
+        // record an auditable estimate instead of assuming zero consumption.
         finishSettled();
         stream.destroy();
-        reject(new AIError("AI_INVALID_REQUEST", {
+        const aborted = new AIError("AI_INVALID_REQUEST", {
           detail: "client_cancelled",
           retryable: false,
-        }));
+        });
+        aborted.partialContent = state.content;
+        reject(aborted);
       };
 
       const armIdle = () => {

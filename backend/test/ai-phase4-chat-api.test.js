@@ -344,11 +344,12 @@ function lastCompletionPayload() {
 
 test("migration 015 is applied and the AI module stays structurally sound", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 17);
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(LATEST_VERSION, 18);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
   assert.ok(db.pragma("table_info(ai_conversations)").map((c) => c.name).includes("public_id"));
   assert.ok(db.pragma("table_info(ai_messages)").map((c) => c.name).includes("request_id"));
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n, 9);
+  // 9 baseline settings + quota_timezone + support_prompt_enabled (migration 018)
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n, 11);
 });
 
 test("authentication: unauthenticated, guest, unverified, suspended and CSRF/Origin", async () => {
@@ -580,7 +581,10 @@ test("context is explicitly truncated and oversized input is rejected", async ()
   await chat(user, "t3 " + "z".repeat(160), conversationId);
 
   // Shrink the admin-controlled context budget: oldest history is dropped.
-  setSetting("default_context_length", 220, "integer");
+  // The budget is expressed relative to the (long) support system prompt so
+  // the prompt still fits while only the newest turn can be carried.
+  const systemTokens = Math.ceil(config.aiChatSystemPrompt.length / 2);
+  setSetting("default_context_length", systemTokens + 140, "integer");
   res = await chat(user, "t4 short", conversationId);
   assert.equal(res.status, 200);
   const payload = lastCompletionPayload();
@@ -596,6 +600,7 @@ test("context is explicitly truncated and oversized input is rejected", async ()
   res = await chat(user, "a".repeat(config.aiChatMaxMessageChars + 1));
   assert.equal(res.status, 400);
   assert.equal((await res.json()).error, "validation_failed");
+  setSetting("default_context_length", 8192, "integer");
 });
 
 test("global AI switch blocks chat without creating a reservation", async () => {

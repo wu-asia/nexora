@@ -676,6 +676,16 @@ function failureTarget(req) {
     if (path === "/ai/settings") return { targetType: "ai_settings", targetId: "default" };
     const quotaMatch = path.match(/^\/ai\/users\/(\d+)\/quota-adjustments$/);
     if (quotaMatch) return { targetType: "ai_user_quota", targetId: quotaMatch[1] };
+    const policyUserMatch = path.match(/^\/ai\/quota\/users\/(\d+)(?:\/|$)/);
+    if (policyUserMatch) return { targetType: "ai_user_quota", targetId: policyUserMatch[1] };
+    if (path.startsWith("/ai/quota")) return { targetType: "ai_quota_settings", targetId: "default" };
+    const articleMatch = path.match(/^\/ai\/knowledge\/articles\/(\d+)/);
+    if (articleMatch) return { targetType: "ai_knowledge_article", targetId: articleMatch[1] };
+    if (path.startsWith("/ai/knowledge")) return { targetType: "ai_knowledge_article", targetId: null };
+    const ruleMatch = path.match(/^\/ai\/scope-rules\/(\d+)/);
+    if (ruleMatch) return { targetType: "ai_scope_rule", targetId: ruleMatch[1] };
+    if (path.startsWith("/ai/scope-rules")) return { targetType: "ai_scope_rule", targetId: null };
+    if (path.startsWith("/ai/support/prompt")) return { targetType: "ai_support_prompt", targetId: "support_prompt" };
     return { targetType: "ai_settings", targetId: null };
   }
   return { targetType: null, targetId: null };

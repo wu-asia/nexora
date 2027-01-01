@@ -114,6 +114,11 @@ const MIGRATIONS = [
     file: "017_ai_user_quota_management.sql",
     name: "Owner-managed per-user AI quota overrides and adjustment audit",
   },
+  {
+    version: 18,
+    file: "018_ai_support_knowledge_and_quota_ledger.sql",
+    name: "Support knowledge base, dual-bucket quota policy and token debt ledger",
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -223,6 +228,13 @@ export function inspectSchema() {
   const database = getDb();
 
   const expected = [
+    "ai_chat_quota_reservations",
+    "ai_knowledge_articles",
+    "ai_knowledge_terms",
+    "ai_scope_rules",
+    "ai_token_daily_buckets",
+    "ai_token_ledger",
+    "ai_user_quota_policies",
     "ai_conversations",
     "ai_messages",
     "ai_models",
@@ -284,4 +296,4 @@ export function closeDb() {
   }
 }
 
-export { LATEST_VERSION };
+export { LATEST_VERSION, applyMigrations };

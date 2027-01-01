@@ -90,11 +90,11 @@ test.after(async () => {
 
 test("v8 upgrades to v9 with a narrow baseline and keeps the existing session", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 17);
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(LATEST_VERSION, 18);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
   assert.deepEqual(inspectSchema().missing, []);
 
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_permissions").get().n, 22);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_permissions").get().n, 28);
   const grants = db
     .prepare("SELECT permission_key FROM admin_permission_grants WHERE admin_id = ? ORDER BY permission_key")
     .all(adminId)
