@@ -135,6 +135,8 @@ export const openAiCompatibleAdapter = Object.freeze({
       usage,
       http_status: response.status,
       latency_ms: response.latencyMs,
+      connect_ms: response.connectMs ?? null,
+      ttfb_ms: response.ttfbMs ?? null,
     };
   },
 });

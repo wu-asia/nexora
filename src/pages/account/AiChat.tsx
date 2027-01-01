@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
@@ -157,6 +157,7 @@ function AiChatWorkspace() {
   const [input, setInput] = useState("");
   const [validationError, setValidationError] = useState("");
   const [sending, setSending] = useState(false);
+  const [waitingSeconds, setWaitingSeconds] = useState(0);
   const [sendError, setSendError] = useState<AccountFailure | null>(null);
   const [retryText, setRetryText] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -166,6 +167,16 @@ function AiChatWorkspace() {
 
   const sendingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollBoxRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
+  const activeIdRef = useRef<string | null>(null);
+  // The conversation view the in-flight request belongs to ("new" while the
+  // first turn of a fresh conversation is pending).
+  const pendingViewRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
 
   const refreshConversations = useCallback(async (): Promise<AiConversation[]> => {
     setLoadingConversations(true);
@@ -188,19 +199,41 @@ function AiChatWorkspace() {
       return;
     }
     setMessages(result.messages);
+    nearBottomRef.current = true;
   }, []);
 
   useEffect(() => {
     void refreshConversations();
   }, [refreshConversations]);
 
+  // 12.2: preserve the scroll position — auto-scroll only when the user is
+  // already reading the bottom of the list (or after a conversation switch).
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
-  }, [messages, sending]);
+    if (nearBottomRef.current) {
+      bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
+    }
+  }, [messages.length, sending]);
+
+  // 12.1: visible, self-updating wait indicator while the model works.
+  useEffect(() => {
+    if (!sending) {
+      setWaitingSeconds(0);
+      return;
+    }
+    const timer = setInterval(() => setWaitingSeconds((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [sending]);
+
+  function handleScroll() {
+    const el = scrollBoxRef.current;
+    if (!el) return;
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }
 
   function newConversation() {
     setActiveId(null);
     setMessages([]);
+    nearBottomRef.current = true;
     setSidebarOpen(false);
     setSendError(null);
     setRetryText(null);
@@ -217,6 +250,33 @@ function AiChatWorkspace() {
     setNotice("");
     setLoadError("");
     void refreshMessages(id);
+  }
+
+  function localId() {
+    return `local-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
+  }
+
+  function nowStamp() {
+    return new Date().toISOString();
+  }
+
+  function blankMessage(overrides: Partial<AiChatMessage>): AiChatMessage {
+    return {
+      messageId: localId(),
+      role: "assistant",
+      content: "",
+      status: "completed",
+      model: null,
+      provider: null,
+      promptTokens: null,
+      completionTokens: null,
+      totalTokens: null,
+      latencyMs: null,
+      errorCode: null,
+      createdAt: nowStamp(),
+      updatedAt: nowStamp(),
+      ...overrides,
+    };
   }
 
   async function send(text: string) {
@@ -237,31 +297,99 @@ function AiChatWorkspace() {
     setValidationError("");
     setNotice("");
     setLoadError("");
+    setRetryText(null);
 
-    const result = await aiSendMessage({ conversationId: activeId, message: clean });
+    // 12.2: append the user turn locally and wait for the reply in place.
+    // The conversation history is never re-fetched for the current view.
+    const conversationIdAtSend = activeId;
+    pendingViewRef.current = conversationIdAtSend ?? "new";
+    const sentAt = performance.now();
+    setMessages((prev) => [
+      ...prev,
+      blankMessage({
+        messageId: localId(),
+        role: "user",
+        content: clean,
+        status: "completed",
+        createdAt: nowStamp(),
+        updatedAt: nowStamp(),
+        localOnly: true,
+      }),
+    ]);
+    setInput("");
+
+    const result = await aiSendMessage({ conversationId: conversationIdAtSend, message: clean });
     sendingRef.current = false;
     setSending(false);
+    const waitMs = Math.round(performance.now() - sentAt);
+    const sameView = pendingViewRef.current === (activeIdRef.current ?? "new");
+    pendingViewRef.current = null;
 
     if (!result.ok) {
       setSendError(result);
       setRetryText(clean);
-      // The server keeps the user's message and marks the assistant turn as
-      // failed; reload so no empty "completed" reply is ever shown.
-      const list = await refreshConversations();
-      let id = activeId;
-      if (!id && list.length > 0) {
-        id = list[0].conversationId;
-        setActiveId(id);
+      setInput(clean); // never lose the draft
+      // Keep the optimistic user turn; add a local failed placeholder so the
+      // failure is visible without re-fetching the conversation.
+      if (sameView) {
+        setMessages((prev) => [
+          ...prev,
+          blankMessage({
+            status: "failed",
+            errorCode: result.code ?? String(result.status ?? "error"),
+            localOnly: true,
+          }),
+        ]);
       }
-      if (id) await refreshMessages(id);
+      // First turn failed: the server may have created the conversation —
+      // resync the sidebar only (allowed: explicit error-triggered resync)
+      // so a retry targets the right conversation.
+      if (!conversationIdAtSend) {
+        const list = await refreshConversations();
+        if (list.length > 0) setActiveId(list[0].conversationId);
+      }
       return;
     }
 
-    setInput("");
-    setRetryText(null);
-    const id = result.data.conversationId;
-    setActiveId(id);
-    await Promise.all([refreshConversations(), refreshMessages(id)]);
+    // 12.2 success path: append ONLY the assistant reply. The message list is
+    // not reloaded, the panel is not remounted, scroll/input state survives.
+    setActiveId(result.data.conversationId);
+    void refreshConversations(); // sidebar title/count only, not the chat list
+    if (sameView) {
+      setMessages((prev) => [
+        ...prev,
+        blankMessage({
+          messageId: result.data.messageId,
+          content: result.data.content,
+          model: result.data.model,
+          latencyMs: result.data.timing?.upstream_ms ?? null,
+          timing: result.data.timing ?? null,
+          clientWaitMs: waitMs,
+        }),
+      ]);
+    }
+  }
+
+  /** Retry the last failed turn without duplicating the local user bubble. */
+  function retrySend() {
+    if (!retryText || sendingRef.current) return;
+    setMessages((prev) => {
+      const next = [...prev];
+      if (next.length && next[next.length - 1].localOnly && next[next.length - 1].status === "failed") {
+        next.pop();
+      }
+      if (
+        next.length &&
+        next[next.length - 1].localOnly &&
+        next[next.length - 1].role === "user" &&
+        next[next.length - 1].content === retryText
+      ) {
+        next.pop(); // send() re-appends it
+      }
+      return next;
+    });
+    setSendError(null);
+    void send(retryText);
   }
 
   async function submit(event: FormEvent) {
@@ -395,7 +523,11 @@ function AiChatWorkspace() {
 
             {/* Chat area */}
             <section className="flex min-w-0 flex-1 flex-col">
-              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6">
+              <div
+                ref={scrollBoxRef}
+                onScroll={handleScroll}
+                className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6"
+              >
                 {loadError && (
                   <p role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -431,7 +563,11 @@ function AiChatWorkspace() {
 
                 {sending && (
                   <p role="status" className="mt-4 flex items-center gap-2 text-sm text-slate-500">
-                    <Loader2 className="h-4 w-4 animate-spin" /> Nexora AI is thinking…
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Nexora AI is thinking…{waitingSeconds > 0 ? ` (${waitingSeconds}s)` : ""}
+                    <span className="text-xs text-slate-400">
+                      the reply arrives as one message — no streaming in this version
+                    </span>
                   </p>
                 )}
                 <div ref={bottomRef} />
@@ -449,7 +585,7 @@ function AiChatWorkspace() {
                         <button
                           type="button"
                           disabled={sending}
-                          onClick={() => void send(retryText)}
+                          onClick={retrySend}
                           className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 disabled:opacity-60"
                         >
                           Retry
@@ -505,7 +641,7 @@ function AiChatWorkspace() {
   );
 }
 
-function MessageBubble({ message }: { message: AiChatMessage }) {
+const MessageBubble = memo(function MessageBubble({ message }: { message: AiChatMessage }) {
   const isUser = message.role === "user";
   return (
     <div className={`flex gap-3 ${isUser ? "flex-row-reverse" : ""}`}>
@@ -529,8 +665,11 @@ function MessageBubble({ message }: { message: AiChatMessage }) {
         <p className={`mt-1.5 text-[10px] ${isUser ? "text-brand-100" : "text-slate-400"}`}>
           {message.model ? `${message.model} · ` : ""}
           {formatTicketTime(message.createdAt)}
+          {typeof message.clientWaitMs === "number"
+            ? ` · waited ${(message.clientWaitMs / 1000).toFixed(1)}s`
+            : ""}
         </p>
       </div>
     </div>
   );
-}
+});

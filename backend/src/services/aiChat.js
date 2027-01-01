@@ -219,6 +219,7 @@ function openTurn({ userId, conversation, message, requestId, title }) {
  * { ok: true, data: { conversationId, messageId, content, model } }.
  */
 export async function chat({ user, payload, ipHash = null }) {
+  const startedAt = Date.now();
   assertPayloadShape(payload);
   const message = normalizeMessage(payload.message);
   const existing = resolveConversation(user.id, payload.conversationId);
@@ -278,6 +279,7 @@ export async function chat({ user, payload, ipHash = null }) {
     conversation = opened.conversation;
     assistantMessageId = opened.assistantMessageId;
     repo.linkReservationToConversation(requestId, conversation.id);
+    const preparedAt = Date.now();
 
     const outcome = await completeChat({
       userId: user.id,
@@ -289,6 +291,7 @@ export async function chat({ user, payload, ipHash = null }) {
       quotaDay,
     });
 
+    const persistStartedAt = Date.now();
     repo.completeAssistantMessage({
       messageId: assistantMessageId,
       conversationId: conversation.id,
@@ -301,6 +304,7 @@ export async function chat({ user, payload, ipHash = null }) {
       policyId: snapshot.policy?.id ?? null,
     });
     repo.setReservationStatus(requestId, "committed");
+    const persistMs = Date.now() - persistStartedAt;
 
     return {
       ok: true,
@@ -309,6 +313,16 @@ export async function chat({ user, payload, ipHash = null }) {
         messageId: String(assistantMessageId),
         content: outcome.content,
         model: outcome.model?.model_id ?? null,
+        // Stage timings for the client (non-secret, no schema persistence):
+        // total covers settings/quota/context/persist around the upstream call.
+        timing: {
+          prepare_ms: preparedAt - startedAt,
+          upstream_ms: outcome.timing?.upstream_ms ?? outcome.latency_ms ?? null,
+          connect_ms: outcome.timing?.connect_ms ?? null,
+          ttfb_ms: outcome.timing?.ttfb_ms ?? null,
+          persist_ms: persistMs,
+          total_ms: Date.now() - startedAt,
+        },
       },
     };
   } catch (error) {

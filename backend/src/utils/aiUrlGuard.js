@@ -257,6 +257,11 @@ function requestOnce(target, { method, headers, body, timeoutMs, signal }) {
   return new Promise((resolve, reject) => {
     const isHttps = target.url.startsWith("https:");
     const transport = isHttps ? https : http;
+    // Stage telemetry (non-secret): TCP/TLS connect and time-to-first-byte,
+    // so a slow reply can be attributed to the network leg vs the model.
+    let connectMs = null;
+    let ttfbMs = null;
+    const startedAt = Date.now();
     // Pin the already-vetted DNS answer into the socket so a rebinding
     // response cannot redirect the TCP connection to another address.
     const lookup = (_hostname, options, callback) => {
@@ -279,6 +284,7 @@ function requestOnce(target, { method, headers, body, timeoutMs, signal }) {
         timeout: timeoutMs,
       },
       (res) => {
+        ttfbMs = Date.now() - startedAt;
         const chunks = [];
         let size = 0;
         res.on("data", (chunk) => {
@@ -292,6 +298,8 @@ function requestOnce(target, { method, headers, body, timeoutMs, signal }) {
             status: res.statusCode || 0,
             headers: res.headers,
             body: Buffer.concat(chunks).toString("utf8"),
+            connectMs,
+            ttfbMs,
           });
         });
         res.on("error", (error) => {
@@ -311,6 +319,17 @@ function requestOnce(target, { method, headers, body, timeoutMs, signal }) {
     });
     // Caller cancellation (e.g. a gateway deadline) surfaces as the same
     // timeout taxonomy: no response arrived, so the outcome is ambiguous.
+    // Connect timing: socket assignment -> TCP connect -> (optional) TLS.
+    let connectStartedAt = null;
+    req.on("socket", (socket) => {
+      connectStartedAt = Date.now();
+      socket.once("connect", () => {
+        connectMs = Date.now() - connectStartedAt;
+      });
+      socket.once("secureConnect", () => {
+        connectMs = Date.now() - connectStartedAt;
+      });
+    });
     let onAbort = null;
     const cleanupSignal = () => {
       if (signal && onAbort) signal.removeEventListener("abort", onAbort);
@@ -384,6 +403,8 @@ export async function safeProviderFetch(rawUrl, options = {}) {
       body: response.body,
       finalUrl: target.url,
       latencyMs: Date.now() - started,
+      connectMs: response.connectMs ?? null,
+      ttfbMs: response.ttfbMs ?? null,
       redirects: hop,
     };
   }

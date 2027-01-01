@@ -95,6 +95,11 @@ export async function completeChat(request = {}) {
       usage: outcome.result.usage,
       attempts: outcome.attempts.map(publicAttempt),
       latency_ms: outcome.latency_ms,
+      timing: {
+        upstream_ms: outcome.latency_ms,
+        connect_ms: outcome.result.connect_ms ?? null,
+        ttfb_ms: outcome.result.ttfb_ms ?? null,
+      },
       ambiguous_outcome: false,
     };
   } catch (error) {

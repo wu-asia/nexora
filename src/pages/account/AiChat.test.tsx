@@ -440,3 +440,137 @@ describe("AI chat route and identity states", () => {
     expect((window as unknown as { __pwned?: boolean }).__pwned).toBeUndefined();
   });
 });
+
+describe("chat incremental updates and wait state (section 12)", () => {
+  beforeEach(() => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://api.test");
+    sessionStorage.clear();
+    localStorage.clear();
+    clearAccountCsrfToken();
+    setAccountCsrfToken("csrf-user-1");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  const chatReply = (turn: number) => ({
+    status: 200,
+    body: {
+      ok: true,
+      data: {
+        conversationId: CONV_A.conversationId,
+        messageId: String(90 + turn),
+        content: `Answer ${turn}`,
+        model: "deepseek-flash",
+        timing: { prepare_ms: 2, upstream_ms: 300, connect_ms: 15, ttfb_ms: 290, persist_ms: 1, total_ms: 305 },
+      },
+    },
+  });
+
+  it("appends both turns locally and never re-fetches history after sends", async () => {
+    let turn = 0;
+    api(baseRoutes({
+      "POST /api/ai/chat": () => {
+        turn += 1;
+        return chatReply(turn);
+      },
+    }));
+    const user = userEvent.setup();
+    renderAt();
+
+    await user.type(await screen.findByLabelText("Message"), "Question one");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Answer 1")).toBeInTheDocument();
+    expect(screen.getByText("Question one", { selector: "p" })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Message"), "Question two");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Answer 2")).toBeInTheDocument();
+
+    // Incremental update: the history endpoint is never re-fetched for the
+    // current view (it is only allowed on explicit conversation selection).
+    expect(callsTo("GET", `/api/ai/conversations/${CONV_A.conversationId}/messages`)).toHaveLength(0);
+    // Every earlier bubble is still present exactly once — no flicker/dupes.
+    expect(screen.getAllByText("Question one", { selector: "p" })).toHaveLength(1);
+    expect(screen.getAllByText("Question two", { selector: "p" })).toHaveLength(1);
+    expect(screen.getByText("Answer 1")).toBeInTheDocument();
+    // Wait time from the stage telemetry is surfaced on the replies.
+    expect(screen.getAllByText(/waited 0\.\d/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("shows the elapsed wait seconds while the reply is pending (non-streaming)", async () => {
+    let resolveChat: (v: { status: number; body: unknown }) => void = () => {};
+    api(baseRoutes({
+      "POST /api/ai/chat": () =>
+        new Promise((resolve) => {
+          resolveChat = resolve;
+        }),
+    }));
+    const user = userEvent.setup();
+    renderAt();
+
+    await user.type(await screen.findByLabelText("Message"), "Slow question");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("status")).toHaveTextContent(/Nexora AI is thinking/);
+
+    // Real-timer wait: the visible elapsed counter must advance.
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(screen.getByRole("status")).toHaveTextContent(/\(1s\)/);
+
+    resolveChat(chatReply(1));
+    expect(await screen.findByText("Answer 1")).toBeInTheDocument();
+    expect(screen.queryByText(/Nexora AI is thinking/)).not.toBeInTheDocument();
+  });
+
+  it("does not reload history when a send fails mid-conversation", async () => {
+    api(baseRoutes({
+      "POST /api/ai/chat": () => ({
+        status: 504,
+        body: { ok: false, error: "AI_REQUEST_TIMEOUT", message: "The AI request timed out. Please try again." },
+      }),
+    }));
+    const user = userEvent.setup();
+    renderAt();
+
+    await user.type(await screen.findByLabelText("Message"), "Will it time out?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/timed out/);
+    // No history reload on failure — the local optimistic turns stay visible.
+    expect(callsTo("GET", `/api/ai/conversations/${CONV_A.conversationId}/messages`)).toHaveLength(0);
+    expect(screen.getByText("Will it time out?", { selector: "p" })).toBeInTheDocument();
+    expect(screen.getByText(/This reply failed/)).toBeInTheDocument();
+    // The draft is restored, and Retry is offered.
+    expect(screen.getByLabelText("Message")).toHaveValue("Will it time out?");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("retrying a failed turn does not duplicate the user bubble or reload history", async () => {
+    let attempt = 0;
+    api(baseRoutes({
+      "POST /api/ai/chat": () => {
+        attempt += 1;
+        return attempt === 1
+          ? { status: 503, body: { ok: false, error: "ai_provider_unavailable", message: "Provider down." } }
+          : chatReply(1);
+      },
+    }));
+    const user = userEvent.setup();
+    renderAt();
+
+    await user.type(await screen.findByLabelText("Message"), "Retry me once");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("alert");
+
+    await user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Answer 1")).toBeInTheDocument();
+
+    expect(screen.getAllByText("Retry me once", { selector: "p" })).toHaveLength(1);
+    expect(screen.queryByText(/This reply failed/)).not.toBeInTheDocument();
+    expect(attempt).toBe(2);
+    expect(callsTo("GET", `/api/ai/conversations/${CONV_A.conversationId}/messages`)).toHaveLength(0);
+  });
+});

@@ -411,6 +411,26 @@ export interface AiChatMessage {
   errorCode: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Client-only fields for locally appended (optimistic) messages. */
+  localOnly?: boolean;
+  clientWaitMs?: number;
+  timing?: {
+    prepare_ms: number | null;
+    upstream_ms: number | null;
+    connect_ms: number | null;
+    ttfb_ms: number | null;
+    persist_ms: number | null;
+    total_ms: number | null;
+  } | null;
+}
+
+export interface AiChatTiming {
+  prepare_ms: number | null;
+  upstream_ms: number | null;
+  connect_ms: number | null;
+  ttfb_ms: number | null;
+  persist_ms: number | null;
+  total_ms: number | null;
 }
 
 export interface AiChatReply {
@@ -420,6 +440,7 @@ export interface AiChatReply {
     messageId: string;
     content: string;
     model: string | null;
+    timing?: AiChatTiming | null;
   };
 }
 
