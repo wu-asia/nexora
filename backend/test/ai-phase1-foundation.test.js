@@ -167,8 +167,8 @@ async function makeAdmin(email, role, { mustChangePassword = false, password = "
 // ---------------------------------------------------------------------------
 
 test("migration 012 applies cleanly and creates all nine tables", () => {
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   const report = inspectSchema();
   assert.equal(report.ok, true);
   assert.equal(report.integrity, "ok");
@@ -211,7 +211,7 @@ test("re-initialising the database is idempotent and preserves rows", () => {
   closeDb();
 
   db = getDb();
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.equal(
     db.prepare("SELECT COUNT(*) AS n FROM ai_providers").get().n,
     1

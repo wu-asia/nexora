@@ -82,8 +82,8 @@ test.after(async () => {
 
 test("v10 upgrades to v11 with impersonation structure and keeps the old session", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.deepEqual(inspectSchema().missing, []);
 
   const impersonationCols = db.prepare("PRAGMA table_info(admin_impersonations)").all().map((row) => row.name);

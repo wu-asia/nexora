@@ -56,8 +56,8 @@ test.after(() => {
 
 test("a v5 database upgrades to the latest version and keeps existing tickets untouched", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.deepEqual(inspectSchema().missing, []);
 
   const legacyRow = db

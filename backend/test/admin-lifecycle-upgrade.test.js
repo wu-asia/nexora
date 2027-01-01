@@ -93,8 +93,8 @@ test.after(async () => {
 
 test("v7 upgrades to the latest version, keeps existing credentials and does not force a password change", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.deepEqual(inspectSchema().missing, []);
 
   const row = db

@@ -344,8 +344,8 @@ function lastCompletionPayload() {
 
 test("migration 015 is applied and the AI module stays structurally sound", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.ok(db.pragma("table_info(ai_conversations)").map((c) => c.name).includes("public_id"));
   assert.ok(db.pragma("table_info(ai_messages)").map((c) => c.name).includes("request_id"));
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ai_settings").get().n, 9);

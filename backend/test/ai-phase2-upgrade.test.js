@@ -96,8 +96,8 @@ test.after(async () => {
 
 test("v12 upgrades to v13 additively with provider defaults and new settings", async () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.deepEqual(inspectSchema().missing, []);
   assert.equal(inspectSchema().ok, true);
 

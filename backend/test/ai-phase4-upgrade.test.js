@@ -90,8 +90,8 @@ test.after(() => {
 
 test("v14 upgrades to v15 additively and preserves all existing AI content", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.equal(inspectSchema().ok, true);
   assert.deepEqual(inspectSchema().missing, []);
 

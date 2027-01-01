@@ -125,10 +125,10 @@ test("a clean database migrates to the latest version and gains the NOCASE index
     .split(/\r?\n/)
     .filter((line) => line.startsWith("{"))
     .at(-1);
-  assert.deepEqual(JSON.parse(json), { version: 16, ok: true });
+  assert.deepEqual(JSON.parse(json), { version: 17, ok: true });
 
   const after = await readState(dbPath);
-  assert.equal(after.version, 16);
+  assert.equal(after.version, 17);
   assert.deepEqual(after.usernames, ["Alex", "alex_2"], "casing is preserved");
   assert.ok(after.indexes.includes("idx_admin_username_nocase"));
 });

@@ -113,6 +113,7 @@ describe("Owner-only AI management centre", () => {
     expect(screen.getByRole("link", { name: "AI API keys" })).toHaveAttribute("href", "/admin/ai/api-keys");
     expect(screen.getByRole("link", { name: "AI request logs" })).toHaveAttribute("href", "/admin/ai/logs");
     expect(screen.getByRole("link", { name: "AI usage" })).toHaveAttribute("href", "/admin/ai/statistics");
+    expect(screen.getByRole("link", { name: "AI user quotas" })).toHaveAttribute("href", "/admin/ai/users");
     // Empty telemetry must render an empty state, never fabricated statistics.
     expect(await screen.findByText(/No AI requests have been recorded yet/)).toBeInTheDocument();
     await waitFor(() =>
@@ -156,6 +157,14 @@ describe("Owner-only AI management centre", () => {
 
     expect(await screen.findByRole("heading", { name: "AI management is Owner-only" })).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/not available for this session/);
+  });
+
+  it("denies direct access to the AI user quota page for an ordinary Admin", async () => {
+    api(ORDINARY_ADMIN);
+    renderAt("/admin/ai/users");
+
+    expect(await screen.findByRole("heading", { name: "AI management is Owner-only" })).toBeInTheDocument();
+    expect(calls.some((c) => c.path.includes("/api/admin/console/ai/users"))).toBe(false);
   });
 
   it("keeps non-AI console pages available to an ordinary Admin", async () => {

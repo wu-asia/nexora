@@ -188,8 +188,8 @@ async function verifyAndLogin(email, password = PASSWORD) {
 
 test("migration 007 creates the allowlist and seeds the legacy 31 domains", () => {
   const db = getDb();
-  assert.equal(LATEST_VERSION, 16);
-  assert.equal(db.pragma("user_version", { simple: true }), 16);
+  assert.equal(LATEST_VERSION, 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 17);
   assert.deepEqual(inspectSchema().missing, []);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM email_domain_allowlist").get().n, 31);
   assert.ok(
