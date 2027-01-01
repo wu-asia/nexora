@@ -750,7 +750,9 @@ export interface AiTestResult {
 
 export interface AiLogEntry {
   id: number;
+  request_id?: string | null;
   user_id?: number | null;
+  user_ref?: string | null;
   conversation_id?: number | null;
   provider_id?: number | null;
   provider_name?: string | null;
@@ -759,29 +761,61 @@ export interface AiLogEntry {
   policy_id?: number | null;
   protocol?: string | null;
   status?: string | null;
+  request_type?: "standard" | "streaming";
   http_status?: number | null;
   error_code?: string | null;
   error_category?: string | null;
+  error_summary?: string | null;
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
   latency_ms?: number | null;
   attempt?: number | null;
   is_fallback?: boolean | null;
-  streaming?: boolean | null;
+  streaming?: number | boolean | null;
   ip_hash?: string | null;
   created_at?: string | null;
 }
 
 export interface AiLogsResult {
   ok: true;
+  period?: { from: string | null; to: string | null; timezone: string };
   logs: AiLogEntry[];
   pagination: { page: number; pageSize: number; total: number; totalPages: number };
 }
 
+export interface AiTrendPoint {
+  day: string;
+  requests: number;
+  successes: number;
+  failures: number;
+  timeouts: number;
+  cancelled: number;
+  streaming_requests: number;
+  success_rate: number;
+  avg_latency_ms: number | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface AiAnomalyBucket {
+  key: string;
+  label: string;
+  recoverable: boolean;
+  provider_fault: boolean;
+  count: number;
+}
+
 export interface AiStatisticsResult {
   ok: true;
-  period: { from: string | null; to: string | null };
+  period: {
+    from: string | null;
+    to: string | null;
+    preset?: string | null;
+    timezone: string;
+    basis?: string;
+  };
   summary: {
     total_requests: number;
     success_count: number;
@@ -791,9 +825,14 @@ export interface AiStatisticsResult {
     fallback_count: number;
     success_rate: number;
     avg_latency_ms: number | null;
+    p50_latency_ms?: number | null;
+    p95_latency_ms?: number | null;
+    measured_latency_count?: number;
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
+    usage_event_tokens?: number;
+    token_basis_consistent?: boolean;
     active_users: number;
     estimated_cost_micros: number;
   };
@@ -804,9 +843,38 @@ export interface AiStatisticsResult {
     models_enabled: number;
     scheduling_enabled: boolean;
   };
+  trend?: AiTrendPoint[];
+  anomalies?: AiAnomalyBucket[];
   by_model: Array<Record<string, unknown>>;
   by_error_category: Array<Record<string, unknown>>;
   by_day: Array<Record<string, unknown>>;
+}
+
+export interface AiProviderHealth {
+  id: number;
+  name: string;
+  display_name: string;
+  enabled: boolean;
+  secret_configured: boolean;
+  key_hint: string | null;
+  enabled_models: number;
+  config_complete: boolean;
+  state: "disabled" | "config_incomplete" | "insufficient_data" | "healthy" | "degraded" | "unavailable";
+  insufficient_data: boolean;
+  window_from: string;
+  window_timezone: string;
+  requests: number;
+  successes: number;
+  failures: number;
+  success_rate: number | null;
+  avg_latency_ms: number | null;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  last_error_category: string | null;
+  last_error_code: string | null;
+  persistent_issue: boolean;
+  health_status: string | null;
+  last_checked_at: string | null;
 }
 
 export interface AiHealthResult {
@@ -825,6 +893,84 @@ export interface AiHealthResult {
   used_fallback_as_default: boolean;
   request_timeout_ms: number;
   default_context_length: number;
+  health_basis?: string;
+  providers?: AiProviderHealth[];
+}
+
+export interface AiUserQuotaRow {
+  user_id: number;
+  user_ref: string;
+  period_events: number;
+  period_total_tokens: number;
+  period_prompt_tokens: number;
+  period_completion_tokens: number;
+  period_estimated_cost_micros: number;
+  cumulative_requests: number;
+  cumulative_successes: number;
+  cumulative_failures: number;
+  last_usage_at: string | null;
+  daily_quota_day_utc: string;
+  daily_tokens_used: number;
+  daily_tokens_allowance: number;
+  daily_tokens_remaining: number;
+  daily_requests_used: number;
+  daily_requests_allowance: number;
+  daily_requests_remaining: number;
+  override_active: boolean;
+  updated_at: string | null;
+}
+
+export interface AiUserQuotaResult {
+  ok: true;
+  period: { from: string | null; to: string | null; preset?: string | null; timezone: string };
+  global_defaults: { daily_tokens_per_user: number; daily_requests_per_user: number };
+  users: AiUserQuotaRow[];
+}
+
+export interface AiUserQuotaDetailResult {
+  ok: true;
+  user_id: number;
+  user_ref: string;
+  period: { from: string | null; to: string | null; timezone: string };
+  daily_quota_day_utc: string;
+  allowance: {
+    daily_tokens_per_user: number;
+    daily_requests_per_user: number;
+    is_overridden: boolean;
+    override: Record<string, unknown> | null;
+  };
+  daily_usage: {
+    tokens: number;
+    requests: number;
+    tokens_remaining: number;
+    requests_remaining: number;
+  };
+  cumulative_usage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    estimated_cost_micros: number;
+    events: number;
+  };
+  usage_events: Array<Record<string, unknown>>;
+  recent_requests: Array<Record<string, unknown>>;
+  adjustments: Array<Record<string, unknown>>;
+}
+
+export interface AiQuotaAdjustmentResult {
+  ok: true;
+  idempotent_replay: boolean;
+  adjustment: {
+    id?: number;
+    user_id: number;
+    field: string;
+    before_value: number;
+    after_value: number;
+    reason: string;
+    idempotency_key: string;
+    created_at?: string;
+  };
+  allowance: { daily_tokens_per_user: number; daily_requests_per_user: number };
 }
 
 export interface AiProviderInput {
@@ -885,4 +1031,18 @@ export const adminAiUpdateSettings = (body: Partial<AiSettings>) =>
 export const adminAiLogs = (query = "") => get<AiLogsResult>(`${AI}/logs${query}`);
 export const adminAiStatistics = (query = "") =>
   get<AiStatisticsResult>(`${AI}/statistics${query}`);
-export const adminAiHealth = () => get<AiHealthResult>(`${AI}/health`);
+export const adminAiHealth = (query = "") => get<AiHealthResult>(`${AI}/health${query}`);
+export const adminAiUsers = (query = "") =>
+  get<AiUserQuotaResult>(`${AI}/users${query}`);
+export const adminAiUserQuota = (userId: number, query = "") =>
+  get<AiUserQuotaDetailResult>(`${AI}/users/${userId}/quota${query}`);
+export const adminAiAdjustUserQuota = (
+  userId: number,
+  body: {
+    field: "daily_tokens_per_user" | "daily_requests_per_user";
+    value: number;
+    reason: string;
+    idempotency_key: string;
+  }
+) =>
+  post<AiQuotaAdjustmentResult>(`${AI}/users/${userId}/quota-adjustments`, body);

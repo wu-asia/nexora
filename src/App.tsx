@@ -43,6 +43,7 @@ import AdminAiRouting from "./pages/admin/ai/AdminAiRouting";
 import AdminAiApiKeys from "./pages/admin/ai/AdminAiApiKeys";
 import AdminAiLogs from "./pages/admin/ai/AdminAiLogs";
 import AdminAiStatistics from "./pages/admin/ai/AdminAiStatistics";
+import AdminAiUsers from "./pages/admin/ai/AdminAiUsers";
 import AiChat from "./pages/account/AiChat";
 import AiChatDock from "./components/ai/AiChatDock";
 
@@ -73,6 +74,7 @@ function AdminRoutes() {
       <Route path="/admin/ai/api-keys" element={aiPanel(<AdminAiApiKeys />)} />
       <Route path="/admin/ai/logs" element={aiPanel(<AdminAiLogs />)} />
       <Route path="/admin/ai/statistics" element={aiPanel(<AdminAiStatistics />)} />
+      <Route path="/admin/ai/users" element={aiPanel(<AdminAiUsers />)} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

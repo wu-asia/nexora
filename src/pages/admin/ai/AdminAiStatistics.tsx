@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { adminAiStatistics, type AiStatisticsResult } from "../../../api/admin";
 import {
   AiAlert,
+  AiBadge,
   AiCard,
   AiEmpty,
   AiLoading,
+  AiMetric,
   AiPageHeader,
-  aiGhostButton,
-  aiInput,
-  aiLabel,
+  AiRangeSelector,
   formatCount,
+  type AiRangePreset,
 } from "../../../components/admin/ai/AiUi";
+import AiTrendChart, { type TrendMetric } from "../../../components/admin/ai/AiTrendChart";
 
 type Breakdown = Array<Record<string, unknown>>;
 
@@ -46,62 +48,73 @@ function BreakdownTable({ rows, label }: { rows: Breakdown; label: string }) {
 }
 
 export default function AdminAiStatistics() {
-  const [data, setData] = useState<AiStatisticsResult | null>(null);
+  const [preset, setPreset] = useState<AiRangePreset>("30d");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [applied, setApplied] = useState({ from: "", to: "" });
+  const [applied, setApplied] = useState({ preset: "30d" as AiRangePreset, from: "", to: "" });
+  const [metric, setMetric] = useState<TrendMetric>("total_tokens");
+  const [data, setData] = useState<AiStatisticsResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  const query = useCallback(() => {
+    const params = new URLSearchParams();
+    if (applied.preset !== "custom" && applied.preset !== "all") {
+      params.set("range", applied.preset);
+    }
+    if (applied.preset === "custom") {
+      if (applied.from) params.set("from", applied.from);
+      if (applied.to) params.set("to", applied.to);
+    }
+    const q = params.toString();
+    return q ? `?${q}` : "";
+  }, [applied]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
-    const params = new URLSearchParams();
-    if (applied.from) params.set("from", applied.from);
-    if (applied.to) params.set("to", applied.to);
-    const query = params.toString();
-    const result = await adminAiStatistics(query ? `?${query}` : "");
+    const result = await adminAiStatistics(query());
     setLoading(false);
     if (!result.ok) {
       setError(result.message);
       return;
     }
     setData(result);
-  }, [applied]);
+  }, [query]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  function apply(event: FormEvent) {
-    event.preventDefault();
-    setApplied({ from, to });
+  function applyRange() {
+    setApplied({ preset, from, to });
   }
 
   const summary = data?.summary;
   const hasData = Boolean(summary && summary.total_requests > 0);
+  const latency = (value: number | null | undefined) =>
+    value === null || value === undefined ? "—" : `${formatCount(value)} ms`;
 
   return (
     <div className="space-y-6">
       <AiPageHeader
         eyebrow="AI · Telemetry"
         title="Usage statistics"
-        description="Aggregated request, token and cost telemetry with an optional time range. With no recorded requests the page shows an empty state instead of estimated figures."
+        description="Aggregated request, token, latency and anomaly telemetry with UTC time presets. With no recorded requests the page shows an empty state instead of estimated figures."
       />
 
-      <form onSubmit={apply} noValidate className="grid gap-4 rounded-xl border border-slate-800 bg-slate-900 p-5 sm:grid-cols-3">
-        <div>
-          <label htmlFor="ai-stats-from" className={aiLabel}>From</label>
-          <input id="ai-stats-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} className={aiInput} />
-        </div>
-        <div>
-          <label htmlFor="ai-stats-to" className={aiLabel}>To</label>
-          <input id="ai-stats-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} className={aiInput} />
-        </div>
-        <div className="flex items-end">
-          <button type="submit" className={aiGhostButton}>Apply range</button>
-        </div>
-      </form>
+      <AiRangeSelector
+        preset={preset}
+        from={from}
+        to={to}
+        onPreset={(value) => {
+          setPreset(value);
+          if (value !== "custom") setApplied({ preset: value, from: "", to: "" });
+        }}
+        onFrom={setFrom}
+        onTo={setTo}
+        onApply={applyRange}
+      />
 
       {error && <AiAlert>{error}</AiAlert>}
 
@@ -109,6 +122,11 @@ export default function AdminAiStatistics() {
         <AiLoading label="Loading usage statistics…" />
       ) : !data ? null : (
         <>
+          <p className="text-xs text-slate-500">
+            Range: {data.period.from || "earliest"} → {data.period.to || "latest"} · Timezone: {data.period.timezone}
+            {data.period.basis ? ` · ${data.period.basis}` : ""}
+          </p>
+
           {!hasData ? (
             <AiCard title="Summary">
               <AiEmpty>
@@ -118,33 +136,57 @@ export default function AdminAiStatistics() {
             </AiCard>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <Stat label="Total requests" value={formatCount(summary!.total_requests)} />
-              <Stat label="Success rate" value={`${summary!.success_rate}%`} />
-              <Stat label="Failure rate" value={`${Number((100 - summary!.success_rate).toFixed(2))}%`} />
-              <Stat label="Total tokens" value={formatCount(summary!.total_tokens)} />
-              <Stat label="Prompt tokens" value={formatCount(summary!.prompt_tokens)} />
-              <Stat label="Completion tokens" value={formatCount(summary!.completion_tokens)} />
-              <Stat label="Active users" value={formatCount(summary!.active_users)} />
-              <Stat label="Avg latency" value={summary!.avg_latency_ms === null ? "—" : `${summary!.avg_latency_ms} ms`} />
+              <AiMetric label="Total requests" value={formatCount(summary!.total_requests)} />
+              <AiMetric label="Success rate" value={`${summary!.success_rate}%`} tone="good" />
+              <AiMetric label="Failure rate" value={`${Number((100 - summary!.success_rate).toFixed(2))}%`} />
+              <AiMetric label="Total tokens" value={formatCount(summary!.total_tokens)} />
+              <AiMetric label="Prompt tokens" value={formatCount(summary!.prompt_tokens)} />
+              <AiMetric label="Completion tokens" value={formatCount(summary!.completion_tokens)} />
+              <AiMetric label="Active users" value={formatCount(summary!.active_users)} />
+              <AiMetric label="Avg / P50 / P95 latency" value={`${latency(summary!.avg_latency_ms)} / ${latency(summary!.p50_latency_ms)} / ${latency(summary!.p95_latency_ms)}`} />
+              <AiMetric label="Timeouts" value={formatCount(summary!.timeout_count)} tone="warn" />
+              <AiMetric label="Cancelled" value={formatCount(summary!.cancelled_count)} />
+              <AiMetric label="Usage-event tokens" value={formatCount(summary!.usage_event_tokens ?? 0)} />
+              <AiMetric
+                label="Ledger consistency"
+                value={summary!.token_basis_consistent === false ? "Mismatch" : "Consistent"}
+                tone={summary!.token_basis_consistent === false ? "bad" : "good"}
+              />
             </div>
           )}
+
+          <AiCard title="Daily trend" aside={<span className="text-xs text-slate-500">UTC aggregation</span>}>
+            <AiTrendChart points={data.trend ?? []} metric={metric} onMetricChange={setMetric} />
+          </AiCard>
+
+          <AiCard title="Anomaly breakdown">
+            {!data.anomalies || data.anomalies.length === 0 ? (
+              <AiEmpty>No anomaly categories for this period.</AiEmpty>
+            ) : (
+              <ul className="divide-y divide-slate-800">
+                {data.anomalies.map((a) => (
+                  <li key={a.key} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
+                    <div>
+                      <p className="text-slate-200">{a.label}</p>
+                      <p className="text-xs text-slate-500">
+                        {a.provider_fault ? "Provider-side" : "Non-provider"} ·{" "}
+                        {a.recoverable ? "Recoverable" : "Action required"}
+                      </p>
+                    </div>
+                    <AiBadge tone={a.provider_fault ? "bad" : "neutral"}>{formatCount(a.count)}</AiBadge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </AiCard>
 
           <div className="grid gap-6 lg:grid-cols-2">
             <AiCard title="By model"><BreakdownTable rows={data.by_model} label="By model" /></AiCard>
             <AiCard title="By error category"><BreakdownTable rows={data.by_error_category} label="By error category" /></AiCard>
           </div>
-          <AiCard title="By day"><BreakdownTable rows={data.by_day} label="By day" /></AiCard>
+          <AiCard title="By day (usage ledger)"><BreakdownTable rows={data.by_day} label="By day" /></AiCard>
         </>
       )}
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-      <p className="text-xs text-slate-500">{label}</p>
-      <p className="mt-2 text-xl font-semibold text-slate-100">{value}</p>
     </div>
   );
 }

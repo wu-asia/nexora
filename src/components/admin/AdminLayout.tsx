@@ -139,6 +139,15 @@ const LINKS: Array<{
     ownerOnly: true,
     group: "AI management",
   },
+  {
+    to: "/admin/ai/users",
+    label: "AI user quotas",
+    end: false,
+    key: "aiUserQuotas",
+    permission: "ai.usage.view",
+    ownerOnly: true,
+    group: "AI management",
+  },
 ];
 
 function remaining(expiresAt: string): string {

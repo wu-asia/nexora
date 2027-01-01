@@ -109,6 +109,11 @@ const MIGRATIONS = [
     file: "016_ai_timeout_tuning.sql",
     name: "AI timeout tuning: widen the provider call window to 60s",
   },
+  {
+    version: 17,
+    file: "017_ai_user_quota_management.sql",
+    name: "Owner-managed per-user AI quota overrides and adjustment audit",
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -227,6 +232,8 @@ export function inspectSchema() {
     "ai_routing_policies",
     "ai_settings",
     "ai_usage_events",
+    "ai_user_quota_adjustments",
+    "ai_user_quota_overrides",
     "administrators",
     "admin_audit_log",
     "admin_impersonations",

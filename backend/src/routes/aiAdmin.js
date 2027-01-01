@@ -302,9 +302,51 @@ router.get("/statistics", ...ownerUsage, (req, res, next) => {
   }
 });
 
-router.get("/health", ...ownerLogs, (_req, res, next) => {
+router.get("/health", ...ownerLogs, (req, res, next) => {
   try {
-    return res.json(ai.getHealth());
+    return res.json(ai.getHealth(req.query));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// --- User quota management (Owner only) -----------------------------------
+
+router.get("/users", ...ownerUsage, (req, res, next) => {
+  try {
+    return res.json(ai.getUserQuotas(req.query));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/users/:id/quota", ...ownerUsage, (req, res, next) => {
+  try {
+    return res.json(ai.getUserQuotaDetail(req.params.id, req.query));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/users/:id/quota-adjustments", ...ownerSettings, (req, res, next) => {
+  try {
+    const id = parseId(req.params.id);
+    const result = ai.adjustUserQuota(id, req.body, req.admin?.id);
+    if (!result.idempotent_replay) {
+      audit(req, "ai_user_quota_adjusted", {
+        targetType: "ai_user_quota",
+        targetId: id,
+        detail: {
+          field: result.adjustment.field,
+          before_value: result.adjustment.before_value,
+          after_value: result.adjustment.after_value,
+          reason: result.adjustment.reason,
+          idempotency_key: result.adjustment.idempotency_key,
+        },
+      });
+    }
+    res.set("Cache-Control", "no-store");
+    return res.status(result.idempotent_replay ? 200 : 201).json(result);
   } catch (error) {
     return next(error);
   }

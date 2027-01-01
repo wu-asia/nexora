@@ -36,8 +36,9 @@ function publicAttempt(attempt) {
 
 function checkUserQuota(userId, settings, quotaDay) {
   if (userId == null) return;
+  const quota = gatewayRepo.effectiveUserDailyQuota(userId, settings);
   const usage = gatewayRepo.countUserUsageToday(userId, quotaDay);
-  if (usage.requests >= settings.daily_requests_per_user || usage.tokens >= settings.daily_tokens_per_user) {
+  if (usage.requests >= quota.daily_requests_per_user || usage.tokens >= quota.daily_tokens_per_user) {
     throw new AIError("AI_QUOTA_EXCEEDED", { detail: "daily_quota_exceeded" });
   }
 }

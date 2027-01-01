@@ -46,6 +46,34 @@ export function insertRequestLog(entry) {
     );
 }
 
+/**
+ * Owner-set per-user daily allowance supersedes the global ai_settings
+ * defaults. Read live on every completion so a quota change takes effect on
+ * the next request without a restart. Actual consumption is still counted
+ * exclusively from ai_usage_events.
+ */
+export function effectiveUserDailyQuota(userId, settings) {
+  if (userId == null) {
+    return {
+      daily_requests_per_user: settings.daily_requests_per_user,
+      daily_tokens_per_user: settings.daily_tokens_per_user,
+    };
+  }
+  const override = getDb()
+    .prepare(
+      `SELECT daily_requests_per_user, daily_tokens_per_user
+         FROM ai_user_quota_overrides
+        WHERE user_id = ?`
+    )
+    .get(userId);
+  return {
+    daily_requests_per_user:
+      override?.daily_requests_per_user ?? settings.daily_requests_per_user,
+    daily_tokens_per_user:
+      override?.daily_tokens_per_user ?? settings.daily_tokens_per_user,
+  };
+}
+
 export function countUserUsageToday(userId, quotaDay) {
   if (userId == null) return { requests: 0, tokens: 0 };
   const row = getDb()

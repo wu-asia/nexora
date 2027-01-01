@@ -27,6 +27,7 @@ import {
   safeProviderFetch,
 } from "../utils/aiUrlGuard.js";
 import * as repo from "../repositories/aiAdmin.js";
+import * as usersRepo from "../repositories/users.js";
 
 /** Phase 2 supports NJFU AI Hub only; the list is intentionally extensible. */
 export const PROVIDER_TYPES = Object.freeze(["njfu-ai-hub"]);
@@ -836,6 +837,49 @@ function parseOptionalId(value, field) {
   return parsed;
 }
 
+const RANGE_PRESETS = Object.freeze({
+  "24h": 24 * 60 * 60 * 1000,
+  "7d": 7 * 24 * 60 * 60 * 1000,
+  "30d": 30 * 24 * 60 * 60 * 1000,
+});
+
+function utcSqlTimestamp(date) {
+  return date.toISOString().replace("T", " ").slice(0, 19);
+}
+
+/** Resolves an explicit range/preset into concrete UTC bounds for display. */
+function resolvePeriod(query = {}) {
+  const preset = query.range ? String(query.range) : null;
+  if (preset && !(preset in RANGE_PRESETS) && preset !== "all" && preset !== "custom") {
+    throw badRequest("validation_failed", "Invalid range preset.", {
+      range: "Use 24h, 7d, 30d, custom or all.",
+    });
+  }
+  const explicitFrom = parseTimestamp(query.from, "from");
+  const explicitTo = parseTimestamp(query.to, "to");
+  let from = explicitFrom;
+  // A date-only `to` bound must include the entire UTC day; raw lexicographic
+  // comparison against "YYYY-MM-DD" would silently drop that day's rows.
+  let to = explicitTo && /^\d{4}-\d{2}-\d{2}$/.test(explicitTo)
+    ? `${explicitTo} 23:59:59`
+    : explicitTo;
+  if (preset in RANGE_PRESETS && !from) {
+    from = utcSqlTimestamp(new Date(Date.now() - RANGE_PRESETS[preset]));
+  }
+  if (from && to && from > to) {
+    throw badRequest("validation_failed", "The start of the range must not be after its end.", {
+      from: "Start must be before end.",
+    });
+  }
+  return {
+    from,
+    to,
+    preset,
+    timezone: "UTC",
+    basis: "ai_request_logs (one row per upstream attempt); ai_usage_events for accounting",
+  };
+}
+
 function logFilters(query = {}) {
   const status = query.status || undefined;
   if (status && !LOG_STATUSES.includes(status)) {
@@ -845,34 +889,66 @@ function logFilters(query = {}) {
   if (errorCategory && !ERROR_CATEGORIES.includes(errorCategory)) {
     throw badRequest("validation_failed", "Invalid error category filter.");
   }
+  let streaming;
+  const rawStreaming = query.streaming ?? query.isStreaming;
+  if (rawStreaming !== undefined && rawStreaming !== "") {
+    if (rawStreaming === "true" || rawStreaming === "1" || rawStreaming === 1 || rawStreaming === true) {
+      streaming = true;
+    } else if (rawStreaming === "false" || rawStreaming === "0" || rawStreaming === 0 || rawStreaming === false) {
+      streaming = false;
+    } else {
+      throw badRequest("validation_failed", "Invalid streaming filter.", {
+        streaming: "Use true or false.",
+      });
+    }
+  }
+  const requestIdRaw = query.request_id || query.requestId;
+  if (requestIdRaw !== undefined && (typeof requestIdRaw !== "string" || requestIdRaw.length > 128)) {
+    throw badRequest("validation_failed", "Invalid request_id filter.");
+  }
+  const period = resolvePeriod(query);
   return {
     page: Math.max(Number.parseInt(query.page, 10) || 1, 1),
     pageSize: Math.min(Math.max(Number.parseInt(query.page_size || query.pageSize, 10) || 25, 1), 100),
-    from: parseTimestamp(query.from, "from"),
-    to: parseTimestamp(query.to, "to"),
+    from: period.from,
+    to: period.to,
+    preset: period.preset,
     status,
     errorCategory,
     providerId: parseOptionalId(query.provider_id || query.providerId, "provider_id"),
     modelId: parseOptionalId(query.model_id || query.modelId, "model_id"),
+    userId: parseOptionalId(query.user_id || query.userId, "user_id"),
+    streaming,
+    requestId: requestIdRaw ? requestIdRaw.trim() : undefined,
     sort: query.sort,
     order: query.order,
   };
 }
 
 const LOG_FIELDS = [
-  "id", "user_id", "conversation_id", "provider_id", "provider_name",
+  "id", "request_id", "user_id", "conversation_id", "provider_id", "provider_name",
   "model_id", "model_name", "policy_id", "protocol", "status", "http_status",
   "error_code", "error_category", "prompt_tokens", "completion_tokens",
   "total_tokens", "latency_ms", "attempt", "is_fallback", "streaming",
   "ip_hash", "created_at",
 ];
 
-/** Explicit field allowlist: logs can never leak keys, sessions or CSRF tokens. */
+/**
+ * Explicit field allowlist: logs can never leak keys, sessions, CSRF tokens,
+ * conversation IDs beyond the opaque link, or any user/assistant message body.
+ * `user_ref` is a pseudonymous operator label; no email or raw message is ever
+ * selected by the log query.
+ */
 function publicLog(row) {
   const out = {};
   for (const field of LOG_FIELDS) {
     if (row[field] !== undefined) out[field] = row[field];
   }
+  if (row.user_id != null) out.user_ref = `u#${row.user_id}`;
+  out.request_type = row.streaming ? "streaming" : "standard";
+  out.error_summary = row.status === "success"
+    ? null
+    : [row.error_code, row.error_category].filter(Boolean).join(" / ") || row.status || "failed";
   return out;
 }
 
@@ -881,6 +957,7 @@ export function getLogs(query = {}) {
   const { rows, page, pageSize, total } = repo.listRequestLogs(filters);
   return {
     ok: true,
+    period: { from: filters.from, to: filters.to, timezone: "UTC" },
     logs: rows.map(publicLog),
     pagination: {
       page,
@@ -895,12 +972,23 @@ export function getStatistics(query = {}) {
   const filters = logFilters(query);
   const requests = repo.requestLogAggregates(filters) || {};
   const usage = repo.usageAggregates(filters) || {};
+  const percentiles = repo.latencyPercentiles(filters);
   const routing = resolveSchedulableRouting();
   const providers = repo.listProviders();
   const models = repo.listModels();
+  const logTokens = requests.total_tokens ?? 0;
+  const ledgerTokens = usage.total_tokens ?? 0;
   return {
     ok: true,
-    period: { from: filters.from || null, to: filters.to || null },
+    period: {
+      from: filters.from || null,
+      to: filters.to || null,
+      preset: filters.preset || "all",
+      timezone: "UTC",
+      basis:
+        "Request metrics from ai_request_logs (one row per upstream attempt); " +
+        "token accounting reconciled against ai_usage_events (one event per logical request).",
+    },
     summary: {
       total_requests: requests.total_requests ?? 0,
       success_count: requests.success_count ?? 0,
@@ -912,9 +1000,14 @@ export function getStatistics(query = {}) {
         ? Number(((requests.success_count / requests.total_requests) * 100).toFixed(2))
         : 0,
       avg_latency_ms: requests.avg_latency_ms == null ? null : Math.round(requests.avg_latency_ms),
+      p50_latency_ms: percentiles.p50_latency_ms,
+      p95_latency_ms: percentiles.p95_latency_ms,
+      measured_latency_count: percentiles.measured_latency_count,
       prompt_tokens: requests.prompt_tokens ?? 0,
       completion_tokens: requests.completion_tokens ?? 0,
-      total_tokens: requests.total_tokens ?? 0,
+      total_tokens: logTokens,
+      usage_event_tokens: ledgerTokens,
+      token_basis_consistent: logTokens === ledgerTokens,
       active_users: usage.active_users ?? 0,
       estimated_cost_micros: usage.estimated_cost_micros ?? 0,
     },
@@ -925,13 +1018,20 @@ export function getStatistics(query = {}) {
       models_enabled: models.filter((m) => m.enabled === 1).length,
       scheduling_enabled: routing.scheduling_enabled,
     },
+    trend: repo.dailyRequestTrend(filters),
+    anomalies: repo.anomalyBreakdown(filters),
     by_model: repo.breakdownByModel(filters),
     by_error_category: repo.breakdownByErrorCategory(filters),
     by_day: repo.usageByDay(filters),
   };
 }
 
-export function getHealth() {
+/**
+ * Operational health is derived from configuration + existing telemetry only.
+ * No automatic upstream probe is issued, so viewing the dashboard never
+ * consumes provider tokens or triggers unexpected provider traffic.
+ */
+export function getHealth(query = {}) {
   const routing = resolveSchedulableRouting();
   const providers = repo.listProviders();
   const models = repo.listModels();
@@ -942,6 +1042,59 @@ export function getHealth() {
     : !encryptionReady || !routing.scheduling_enabled
       ? "degraded"
       : "ready";
+  const windowFrom = utcSqlTimestamp(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
+  const runtime = repo.providerRuntimeStats(windowFrom);
+  const statsByProvider = new Map(runtime.stats.map((row) => [row.provider_id, row]));
+  const providerHealth = providers.map((provider) => {
+    const secret = repo.activeSecretForProvider(provider.id);
+    const configured = Boolean(secret);
+    const enabledModels = models.filter(
+      (m) => m.provider_id === provider.id && m.enabled === 1
+    ).length;
+    const configComplete = provider.enabled === 1 && configured && enabledModels > 0 && encryptionReady;
+    const stat = statsByProvider.get(provider.id);
+    const requests = stat?.requests ?? 0;
+    const successes = stat?.successes ?? 0;
+    const failures = stat?.failures ?? 0;
+    const successRate = requests ? Number(((successes / requests) * 100).toFixed(2)) : null;
+    const lastError = runtime.lastErrorByProvider.get(provider.id);
+    const insufficientData = requests < 5;
+    let state;
+    if (!provider.enabled) state = "disabled";
+    else if (!configured || enabledModels === 0) state = "config_incomplete";
+    else if (requests === 0) state = "insufficient_data";
+    else if (insufficientData) state = successes === requests ? "insufficient_data" : "degraded";
+    else if (successRate >= 95) state = "healthy";
+    else if (successRate >= 50) state = "degraded";
+    else state = "unavailable";
+    return {
+      id: provider.id,
+      name: provider.name,
+      display_name: provider.display_name,
+      enabled: Boolean(provider.enabled),
+      secret_configured: configured,
+      key_hint: secret?.key_hint ?? null,
+      enabled_models: enabledModels,
+      config_complete: configComplete,
+      state,
+      insufficient_data: insufficientData,
+      window_from: windowFrom,
+      window_timezone: "UTC",
+      requests,
+      successes,
+      failures,
+      success_rate: successRate,
+      avg_latency_ms: stat?.avg_latency_ms == null ? null : Math.round(stat.avg_latency_ms),
+      last_success_at: stat?.last_success_at ?? null,
+      last_failure_at: stat?.last_failure_at ?? null,
+      last_error_category: lastError?.error_category ?? null,
+      last_error_code: lastError?.error_code ?? null,
+      persistent_issue:
+        !insufficientData && failures >= 5 && successRate != null && successRate < 50,
+      health_status: provider.health_status,
+      last_checked_at: provider.last_checked_at,
+    };
+  });
   return {
     ok: true,
     status,
@@ -958,5 +1111,191 @@ export function getHealth() {
     used_fallback_as_default: routing.used_fallback_as_default,
     request_timeout_ms: routing.settings.request_timeout_ms,
     default_context_length: routing.settings.default_context_length,
+    health_basis: "Configuration and existing ai_request_logs telemetry (last 7 UTC days); no automatic API calls.",
+    providers: providerHealth,
+  };
+}
+
+// --- User quota management -------------------------------------------------
+
+function maskedUserRef(userId) {
+  return `u#${userId}`;
+}
+
+export function getUserQuotas(query = {}) {
+  const period = resolvePeriod(query);
+  const settings = readSettingsMap();
+  const rows = repo.listAiUsageUsers({ from: period.from, to: period.to });
+  const users = rows.map((row) => {
+    const allowanceTokens =
+      row.override?.daily_tokens_per_user ?? settings.daily_tokens_per_user;
+    const allowanceRequests =
+      row.override?.daily_requests_per_user ?? settings.daily_requests_per_user;
+    const today = new Date().toISOString().slice(0, 10);
+    // Per-user daily consumption is read directly from the usage ledger.
+    const userRow = repo.getUserDailyUsage(row.user_id, today);
+    return {
+      user_id: row.user_id,
+      user_ref: maskedUserRef(row.user_id),
+      period_events: row.period_events,
+      period_total_tokens: row.period_total_tokens,
+      period_prompt_tokens: row.period_prompt_tokens,
+      period_completion_tokens: row.period_completion_tokens,
+      period_estimated_cost_micros: row.period_estimated_cost_micros,
+      cumulative_requests: row.cumulative_requests,
+      cumulative_successes: row.cumulative_successes,
+      cumulative_failures: row.cumulative_failures,
+      last_usage_at: row.last_usage_at,
+      daily_quota_day_utc: today,
+      daily_tokens_used: userRow.tokens,
+      daily_tokens_allowance: allowanceTokens,
+      daily_tokens_remaining: Math.max(0, allowanceTokens - userRow.tokens),
+      daily_requests_used: userRow.requests,
+      daily_requests_allowance: allowanceRequests,
+      daily_requests_remaining: Math.max(0, allowanceRequests - userRow.requests),
+      override_active: Boolean(row.override),
+      updated_at: row.override?.updated_at ?? null,
+    };
+  });
+  return {
+    ok: true,
+    period: {
+      from: period.from || null,
+      to: period.to || null,
+      preset: period.preset || "all",
+      timezone: "UTC",
+    },
+    global_defaults: {
+      daily_tokens_per_user: settings.daily_tokens_per_user,
+      daily_requests_per_user: settings.daily_requests_per_user,
+    },
+    users,
+  };
+}
+
+export function getUserQuotaDetail(userId, query = {}) {
+  const id = parseOptionalId(userId, "user_id");
+  if (id == null) throw notFound("User not found.");
+  const user = usersRepo.findUserById(id);
+  if (!user) throw notFound("User not found.");
+  const period = resolvePeriod(query);
+  const settings = readSettingsMap();
+  const override = repo.getUserQuotaOverride(id);
+  const allowanceTokens = override?.daily_tokens_per_user ?? settings.daily_tokens_per_user;
+  const allowanceRequests = override?.daily_requests_per_user ?? settings.daily_requests_per_user;
+  const today = new Date().toISOString().slice(0, 10);
+  const todayRow = repo.getUserDailyUsage(id, today);
+  const cumulative = repo.getUserCumulativeUsage(id);
+  const recentRequests = repo.getUserRecentRequestLogs(id, 50);
+  return {
+    ok: true,
+    user_id: id,
+    user_ref: maskedUserRef(id),
+    period: { from: period.from || null, to: period.to || null, timezone: "UTC" },
+    daily_quota_day_utc: today,
+    allowance: {
+      daily_tokens_per_user: allowanceTokens,
+      daily_requests_per_user: allowanceRequests,
+      is_overridden: Boolean(override),
+      override: override,
+    },
+    daily_usage: {
+      tokens: todayRow.tokens,
+      requests: todayRow.requests,
+      tokens_remaining: Math.max(0, allowanceTokens - todayRow.tokens),
+      requests_remaining: Math.max(0, allowanceRequests - todayRow.requests),
+    },
+    cumulative_usage: cumulative,
+    usage_events: repo.getUserUsageEvents(id, period.from, period.to),
+    recent_requests: recentRequests,
+    adjustments: repo.getUserQuotaAdjustments(id),
+  };
+}
+
+const QUOTA_FIELDS = Object.freeze({
+  daily_tokens_per_user: { min: 1000, max: 10_000_000 },
+  daily_requests_per_user: { min: 1, max: 10_000 },
+});
+
+/**
+ * Owner-only quota change. Uses a transaction and an idempotency key, writes
+ * an append-only adjustment record plus an Operator audit entry, and NEVER
+ * inserts or modifies ai_usage_events (consumption is immutable ledger data).
+ */
+export function adjustUserQuota(userId, body, adminId) {
+  const id = parseOptionalId(userId, "user_id");
+  if (id == null) throw notFound("User not found.");
+  const user = usersRepo.findUserById(id);
+  if (!user) throw notFound("User not found.");
+  const field = body?.field;
+  if (!Object.prototype.hasOwnProperty.call(QUOTA_FIELDS, field)) {
+    throw badRequest("validation_failed", "Invalid quota field.", {
+      field: "Use daily_tokens_per_user or daily_requests_per_user.",
+    });
+  }
+  const value = body?.value;
+  const spec = QUOTA_FIELDS[field];
+  if (!Number.isInteger(value) || value < spec.min || value > spec.max) {
+    throw badRequest("validation_failed", "Invalid quota value.", {
+      value: `Provide an integer between ${spec.min} and ${spec.max}.`,
+    });
+  }
+  const reason = asText(body?.reason, "reason", { min: 3, max: 300 });
+  const idempotencyKey = asText(body?.idempotency_key ?? body?.idempotencyKey, "idempotency_key", {
+    min: 8,
+    max: 128,
+  });
+  const previous = repo.findQuotaAdjustmentByIdempotencyKey(idempotencyKey);
+  if (previous) {
+    if (previous.user_id === id && previous.field === field && previous.after_value === value) {
+      return {
+        ok: true,
+        idempotent_replay: true,
+        adjustment: {
+          id: previous.id,
+          user_id: previous.user_id,
+          field: previous.field,
+          before_value: previous.before_value,
+          after_value: previous.after_value,
+          reason: previous.reason,
+          idempotency_key: previous.idempotency_key,
+          created_at: previous.created_at,
+        },
+        allowance: dailyAllowanceMap(repo.getUserQuotaOverride(id), readSettingsMap()),
+      };
+    }
+    throw conflict("idempotency_conflict", "This idempotency key was already used for a different quota change.");
+  }
+  const settings = readSettingsMap();
+  const beforeValue = dailyAllowanceMap(repo.getUserQuotaOverride(id), settings)[field];
+  const result = repo.applyUserQuotaAdjustment({
+    userId: id,
+    adminId,
+    field,
+    beforeValue,
+    afterValue: value,
+    reason,
+    idempotencyKey,
+  });
+  return {
+    ok: true,
+    idempotent_replay: false,
+    adjustment: {
+      id: result.adjustmentId,
+      user_id: id,
+      field,
+      before_value: beforeValue,
+      after_value: value,
+      reason,
+      idempotency_key: idempotencyKey,
+    },
+    allowance: dailyAllowanceMap(result.override, settings),
+  };
+}
+
+function dailyAllowanceMap(override, settings) {
+  return {
+    daily_tokens_per_user: override?.daily_tokens_per_user ?? settings.daily_tokens_per_user,
+    daily_requests_per_user: override?.daily_requests_per_user ?? settings.daily_requests_per_user,
   };
 }

@@ -439,6 +439,18 @@ function buildLogWhere(filters) {
     clauses.push("l.model_id = ?");
     params.push(filters.modelId);
   }
+  if (filters.userId != null) {
+    clauses.push("l.user_id = ?");
+    params.push(filters.userId);
+  }
+  if (filters.streaming !== undefined && filters.streaming !== null) {
+    clauses.push("l.streaming = ?");
+    params.push(filters.streaming ? 1 : 0);
+  }
+  if (filters.requestId) {
+    clauses.push("l.request_id = ?");
+    params.push(filters.requestId);
+  }
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
 }
 
@@ -548,4 +560,387 @@ export function usageByDay(filters = {}) {
         LIMIT 31`
     )
     .all(...params);
+}
+
+/**
+ * Exact P50/P95 latency percentiles from measured request logs only. NULL
+ * latencies (e.g. transport timeouts without a measurement) are excluded, so
+ * a missing value is never silently rendered as 0 ms.
+ */
+export function latencyPercentiles(filters = {}) {
+  const { where, params } = buildLogWhere(filters);
+  const measured = where
+    ? `${where} AND l.latency_ms IS NOT NULL`
+    : "WHERE l.latency_ms IS NOT NULL";
+  const row = getDb()
+    .prepare(
+      `WITH ranked AS (
+         SELECT l.latency_ms AS latency_ms,
+                ROW_NUMBER() OVER (ORDER BY l.latency_ms, l.id) AS rn,
+                COUNT(*) OVER () AS total
+           FROM ai_request_logs l ${measured}
+       )
+       SELECT MAX(CASE WHEN rn <= CAST(CEIL(total * 0.50) AS INTEGER) THEN latency_ms END) AS p50,
+              MAX(CASE WHEN rn <= CAST(CEIL(total * 0.95) AS INTEGER) THEN latency_ms END) AS p95,
+              MAX(total) AS measured_count
+         FROM ranked`
+    )
+    .get(...params);
+  return {
+    p50_latency_ms: row?.p50 ?? null,
+    p95_latency_ms: row?.p95 ?? null,
+    measured_latency_count: row?.measured_count ?? 0,
+  };
+}
+
+/** Daily request/trend aggregates from the same source as summary counts. */
+export function dailyRequestTrend(filters = {}) {
+  const { where, params } = buildLogWhere(filters);
+  return getDb()
+    .prepare(
+      `SELECT substr(l.created_at, 1, 10) AS day,
+              COUNT(*) AS requests,
+              SUM(CASE WHEN l.status = 'success' THEN 1 ELSE 0 END) AS successes,
+              SUM(CASE WHEN l.status != 'success' THEN 1 ELSE 0 END) AS failures,
+              SUM(CASE WHEN l.status = 'timeout' THEN 1 ELSE 0 END) AS timeouts,
+              SUM(CASE WHEN l.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+              SUM(CASE WHEN l.streaming = 1 THEN 1 ELSE 0 END) AS streaming_requests,
+              AVG(l.latency_ms) AS avg_latency_ms,
+              SUM(l.prompt_tokens) AS prompt_tokens,
+              SUM(l.completion_tokens) AS completion_tokens,
+              SUM(l.total_tokens) AS total_tokens
+         FROM ai_request_logs l ${where}
+        GROUP BY substr(l.created_at, 1, 10)
+        ORDER BY day ASC
+        LIMIT 366`
+    )
+    .all(...params)
+    .map((row) => ({
+      ...row,
+      success_rate: row.requests
+        ? Number(((row.successes / row.requests) * 100).toFixed(2))
+        : 0,
+      avg_latency_ms:
+        row.avg_latency_ms == null ? null : Math.round(row.avg_latency_ms),
+    }));
+}
+
+/** Stable anomaly taxonomy derived from ai_request_logs (no content, no stacks). */
+export function anomalyBreakdown(filters = {}) {
+  const { where, params } = buildLogWhere(filters);
+  const rows = getDb()
+    .prepare(
+      `SELECT l.error_category, l.error_code, l.status, COUNT(*) AS count
+         FROM ai_request_logs l ${where}
+        GROUP BY l.error_category, l.error_code, l.status
+        ORDER BY count DESC, l.error_category ASC`
+    )
+    .all(...params);
+  const buckets = new Map();
+  for (const row of rows) {
+    const key = anomalyKey(row);
+    const current = buckets.get(key.key) || {
+      key: key.key,
+      label: key.label,
+      recoverable: key.recoverable,
+      provider_fault: key.provider_fault,
+      count: 0,
+    };
+    current.count += row.count;
+    buckets.set(key.key, current);
+  }
+  return [...buckets.values()].sort((a, b) => b.count - a.count);
+}
+
+function anomalyKey(row) {
+  if (row.status === "cancelled") {
+    return { key: "user_cancelled", label: "User cancelled", recoverable: false, provider_fault: false };
+  }
+  const code = String(row.error_code ?? "").toUpperCase();
+  if (code === "AI_REQUEST_TIMEOUT" || row.error_category === "timeout") {
+    return { key: "provider_timeout", label: "Provider timeout", recoverable: true, provider_fault: true };
+  }
+  if (row.error_category === "network" || code === "AI_PROVIDER_UNAVAILABLE") {
+    return { key: "network_failure", label: "Network / connection failure", recoverable: true, provider_fault: true };
+  }
+  if (row.error_category === "auth" || code === "AI_PROVIDER_AUTH_ERROR") {
+    return { key: "auth_failure", label: "Provider authentication failure", recoverable: false, provider_fault: true };
+  }
+  if (code === "AI_QUOTA_EXCEEDED") {
+    return { key: "no_quota", label: "No available quota", recoverable: false, provider_fault: false };
+  }
+  if (row.error_category === "rate_limit" || code === "AI_RATE_LIMITED") {
+    return { key: "rate_limit", label: "Provider rate limit", recoverable: true, provider_fault: true };
+  }
+  if (code === "SSE_INTERRUPTED" || code === "AI_SSE_INTERRUPTED") {
+    return { key: "sse_interrupt", label: "SSE connection interrupted", recoverable: true, provider_fault: true };
+  }
+  if (code === "RECOVERY_FAILED" || code === "AI_RECOVERY_FAILED") {
+    return { key: "recovery_failure", label: "Request recovery failed", recoverable: false, provider_fault: false };
+  }
+  if (row.status === "success") {
+    return { key: "normal_completion", label: "Normal completion", recoverable: false, provider_fault: false };
+  }
+  if (row.error_category === "validation" || code === "AI_INVALID_REQUEST") {
+    return { key: "validation", label: "Invalid request", recoverable: false, provider_fault: false };
+  }
+  return { key: "internal_error", label: "Internal service error", recoverable: false, provider_fault: false };
+}
+
+/** Per-provider runtime health derived from existing telemetry; zero API calls. */
+export function providerRuntimeStats(from) {
+  const stats = getDb()
+    .prepare(
+      `SELECT l.provider_id,
+              COUNT(*) AS requests,
+              SUM(CASE WHEN l.status = 'success' THEN 1 ELSE 0 END) AS successes,
+              SUM(CASE WHEN l.status != 'success' THEN 1 ELSE 0 END) AS failures,
+              AVG(l.latency_ms) AS avg_latency_ms,
+              MAX(CASE WHEN l.status = 'success' THEN l.created_at END) AS last_success_at,
+              MAX(CASE WHEN l.status != 'success' THEN l.created_at END) AS last_failure_at
+         FROM ai_request_logs l
+        WHERE l.created_at >= ?
+        GROUP BY l.provider_id`
+    )
+    .all(from);
+  const lastErrors = getDb()
+    .prepare(
+      `SELECT provider_id, error_category, error_code, created_at
+         FROM ai_request_logs
+        WHERE created_at >= ? AND status != 'success' AND provider_id IS NOT NULL
+        ORDER BY id DESC`
+    )
+    .all(from);
+  const lastErrorByProvider = new Map();
+  for (const row of lastErrors) {
+    if (!lastErrorByProvider.has(row.provider_id)) {
+      lastErrorByProvider.set(row.provider_id, row);
+    }
+  }
+  return { stats, lastErrorByProvider };
+}
+
+/** Per-user usage overview; never selects conversation or message bodies. */
+export function listAiUsageUsers(filters = {}) {
+  const clauses = [];
+  const params = [];
+  if (filters.from) {
+    clauses.push("u.created_at >= ?");
+    params.push(filters.from);
+  }
+  if (filters.to) {
+    clauses.push("u.created_at <= ?");
+    params.push(filters.to);
+  }
+  if (filters.userId != null) {
+    clauses.push("u.user_id = ?");
+    params.push(filters.userId);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const usage = getDb()
+    .prepare(
+      `SELECT u.user_id,
+              COUNT(*) AS events,
+              SUM(u.prompt_tokens) AS prompt_tokens,
+              SUM(u.completion_tokens) AS completion_tokens,
+              SUM(u.total_tokens) AS total_tokens,
+              SUM(u.estimated_cost_micros) AS estimated_cost_micros,
+              MAX(u.created_at) AS last_usage_at
+         FROM ai_usage_events u ${where}
+        GROUP BY u.user_id
+        ORDER BY total_tokens DESC, u.user_id ASC
+        LIMIT 200`
+    )
+    .all(...params);
+  const requests = getDb()
+    .prepare(
+      `SELECT l.user_id,
+              COUNT(*) AS requests,
+              SUM(CASE WHEN l.status = 'success' THEN 1 ELSE 0 END) AS successes,
+              SUM(CASE WHEN l.status != 'success' THEN 1 ELSE 0 END) AS failures
+         FROM ai_request_logs l
+        WHERE l.user_id IS NOT NULL
+        GROUP BY l.user_id`
+    )
+    .all();
+  const requestByUser = new Map(requests.map((r) => [r.user_id, r]));
+  const overrides = getDb()
+    .prepare("SELECT * FROM ai_user_quota_overrides")
+    .all();
+  const overrideByUser = new Map(overrides.map((o) => [o.user_id, o]));
+  return usage.map((row) => ({
+    user_id: row.user_id,
+    period_events: row.events,
+    period_prompt_tokens: row.prompt_tokens ?? 0,
+    period_completion_tokens: row.completion_tokens ?? 0,
+    period_total_tokens: row.total_tokens ?? 0,
+    period_estimated_cost_micros: row.estimated_cost_micros ?? 0,
+    cumulative_requests: requestByUser.get(row.user_id)?.requests ?? 0,
+    cumulative_successes: requestByUser.get(row.user_id)?.successes ?? 0,
+    cumulative_failures: requestByUser.get(row.user_id)?.failures ?? 0,
+    last_usage_at: row.last_usage_at,
+    override: overrideByUser.get(row.user_id) ?? null,
+  }));
+}
+
+export function getUserDailyUsage(userId, quotaDay) {
+  return getDb()
+    .prepare(
+      `SELECT COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS tokens
+         FROM ai_usage_events
+        WHERE user_id = ? AND quota_day = ?`
+    )
+    .get(userId, quotaDay);
+}
+
+export function getUserRecentRequestLogs(userId, limit = 50) {
+  return getDb()
+    .prepare(
+      `SELECT l.id, l.request_id, l.status, l.error_category, l.error_code,
+              l.prompt_tokens, l.completion_tokens, l.total_tokens,
+              l.latency_ms, l.streaming, l.created_at,
+              p.name AS provider_name, m.model_id AS model_name
+         FROM ai_request_logs l
+         LEFT JOIN ai_providers p ON p.id = l.provider_id
+         LEFT JOIN ai_models m ON m.id = l.model_id
+        WHERE l.user_id = ?
+        ORDER BY l.id DESC
+        LIMIT ?`
+    )
+    .all(userId, limit)
+    .map((row) => ({
+      ...row,
+      error_summary:
+        row.status === "success"
+          ? null
+          : [row.error_code, row.error_category].filter(Boolean).join(" / ") || row.status,
+    }));
+}
+
+export function getUserCumulativeUsage(userId) {
+  return getDb()
+    .prepare(
+      `SELECT COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+              COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(estimated_cost_micros), 0) AS estimated_cost_micros,
+              COUNT(*) AS events
+         FROM ai_usage_events
+        WHERE user_id = ?`
+    )
+    .get(userId);
+}
+
+export function getUserUsageEvents(userId, from, to) {
+  const clauses = ["u.user_id = ?"];
+  const params = [userId];
+  if (from) {
+    clauses.push("u.created_at >= ?");
+    params.push(from);
+  }
+  if (to) {
+    clauses.push("u.created_at <= ?");
+    params.push(to);
+  }
+  return getDb()
+    .prepare(
+      `SELECT u.id, u.quota_day, u.event_type, u.prompt_tokens,
+              u.completion_tokens, u.total_tokens,
+              u.estimated_cost_micros, u.request_id, u.created_at
+         FROM ai_usage_events u
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY u.id DESC
+        LIMIT 100`
+    )
+    .all(...params);
+}
+
+export function getUserQuotaOverride(userId) {
+  return getDb()
+    .prepare("SELECT * FROM ai_user_quota_overrides WHERE user_id = ?")
+    .get(userId) ?? null;
+}
+
+export function getUserQuotaAdjustments(userId) {
+  return getDb()
+    .prepare(
+      `SELECT a.*, adm.username AS admin_username, adm.display_name AS admin_display_name
+         FROM ai_user_quota_adjustments a
+         LEFT JOIN administrators adm ON adm.id = a.admin_id
+        WHERE a.user_id = ?
+        ORDER BY a.id DESC
+        LIMIT 100`
+    )
+    .all(userId);
+}
+
+export function findQuotaAdjustmentByIdempotencyKey(key) {
+  return getDb()
+    .prepare("SELECT * FROM ai_user_quota_adjustments WHERE idempotency_key = ?")
+    .get(key) ?? null;
+}
+
+/**
+ * Applies one Owner quota change atomically: writes the override row and an
+ * append-only adjustment record in a single transaction. Usage events are
+ * never inserted, updated or deleted here.
+ */
+export function applyUserQuotaAdjustment({
+  userId,
+  adminId,
+  field,
+  beforeValue,
+  afterValue,
+  reason,
+  idempotencyKey,
+}) {
+  return transaction(() => {
+    const existing = getUserQuotaOverride(userId);
+    const patch = {
+      ...(existing ?? {}),
+      [field]: afterValue,
+    };
+    const ts = nowSql();
+    getDb()
+      .prepare(
+        `INSERT INTO ai_user_quota_overrides
+           (user_id, daily_tokens_per_user, daily_requests_per_user,
+            updated_by_admin_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           daily_tokens_per_user = excluded.daily_tokens_per_user,
+           daily_requests_per_user = excluded.daily_requests_per_user,
+           updated_by_admin_id = excluded.updated_by_admin_id,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        userId,
+        patch.daily_tokens_per_user ?? null,
+        patch.daily_requests_per_user ?? null,
+        adminId ?? null,
+        ts,
+        ts
+      );
+    const result = getDb()
+      .prepare(
+        `INSERT INTO ai_user_quota_adjustments
+           (user_id, admin_id, field, before_value, after_value, reason,
+            idempotency_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        userId,
+        adminId ?? null,
+        field,
+        beforeValue,
+        afterValue,
+        reason,
+        idempotencyKey,
+        ts
+      );
+    return {
+      adjustmentId: Number(result.lastInsertRowid),
+      override: getUserQuotaOverride(userId),
+    };
+  });
 }

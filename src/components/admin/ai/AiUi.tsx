@@ -126,3 +126,83 @@ export function formatTimestamp(value: string | null | undefined): string {
   if (!value) return "—";
   return value.replace("T", " ").replace(/\.\d+Z?$/, "");
 }
+
+export type AiRangePreset = "24h" | "7d" | "30d" | "custom" | "all";
+
+const RANGE_OPTIONS: Array<{ value: AiRangePreset; label: string }> = [
+  { value: "24h", label: "Last 24 hours" },
+  { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
+  { value: "all", label: "All time" },
+  { value: "custom", label: "Custom" },
+];
+
+/** Shared UTC time-range selector for AI Dashboard, Statistics and Logs. */
+export function AiRangeSelector({
+  preset,
+  from,
+  to,
+  onPreset,
+  onFrom,
+  onTo,
+  onApply,
+}: {
+  preset: AiRangePreset;
+  from: string;
+  to: string;
+  onPreset: (value: AiRangePreset) => void;
+  onFrom: (value: string) => void;
+  onTo: (value: string) => void;
+  onApply: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div>
+        <label htmlFor="ai-range-preset" className={aiLabel}>Range</label>
+        <select
+          id="ai-range-preset"
+          value={preset}
+          onChange={(e) => onPreset(e.target.value as AiRangePreset)}
+          className="w-44 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100"
+        >
+          {RANGE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+      </div>
+      {preset === "custom" && (
+        <>
+          <div>
+            <label htmlFor="ai-range-from" className={aiLabel}>From (UTC)</label>
+            <input id="ai-range-from" type="date" value={from} onChange={(e) => onFrom(e.target.value)} className="w-40 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100" />
+          </div>
+          <div>
+            <label htmlFor="ai-range-to" className={aiLabel}>To (UTC)</label>
+            <input id="ai-range-to" type="date" value={to} onChange={(e) => onTo(e.target.value)} className="w-40 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100" />
+          </div>
+        </>
+      )}
+      <button type="button" onClick={onApply} className={aiGhostButton}>Apply range</button>
+      <span className="ml-auto text-xs text-slate-500">All timestamps and quota days are UTC</span>
+    </div>
+  );
+}
+
+export function AiMetric({ label, value, tone }: {
+  label: string;
+  value: string;
+  tone?: "good" | "warn" | "bad" | "neutral";
+}) {
+  const colour =
+    tone === "good"
+      ? "text-emerald-300"
+      : tone === "warn"
+        ? "text-amber-300"
+        : tone === "bad"
+          ? "text-rose-300"
+          : "text-slate-100";
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <p className="text-xs text-slate-500">{label}</p>
+      <p className={`mt-2 text-xl font-semibold ${colour}`}>{value}</p>
+    </div>
+  );
+}

@@ -674,6 +674,8 @@ function failureTarget(req) {
     const modelMatch = path.match(/^\/ai\/models\/(\d+)/);
     if (modelMatch) return { targetType: "ai_model", targetId: modelMatch[1] };
     if (path === "/ai/settings") return { targetType: "ai_settings", targetId: "default" };
+    const quotaMatch = path.match(/^\/ai\/users\/(\d+)\/quota-adjustments$/);
+    if (quotaMatch) return { targetType: "ai_user_quota", targetId: quotaMatch[1] };
     return { targetType: "ai_settings", targetId: null };
   }
   return { targetType: null, targetId: null };
