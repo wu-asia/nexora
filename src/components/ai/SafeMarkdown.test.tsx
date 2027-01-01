@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import SafeMarkdown from "./SafeMarkdown";
 
 describe("SafeMarkdown", () => {
@@ -41,5 +41,63 @@ describe("SafeMarkdown", () => {
     const longLine = "word ".repeat(500);
     const { container } = render(<SafeMarkdown text={longLine} />);
     expect(container.textContent).toContain("word ".repeat(500));
+  });
+
+  it("renders GFM tables inside a contained horizontal scroller", () => {
+    const { container } = render(
+      <SafeMarkdown text={"| Feature | Status |\n| --- | --- |\n| SSE | Ready |\n| Retry | Safe |"} />
+    );
+    const table = container.querySelector("table");
+    expect(table).not.toBeNull();
+    expect(container.querySelectorAll("th")).toHaveLength(2);
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(table?.parentElement?.className).toContain("overflow-x-auto");
+    expect(container.textContent).toContain("Ready");
+  });
+
+  it("renders fenced code with language label, highlighting and copy feedback", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const { container } = render(
+      <SafeMarkdown text={"```ts\nconst answer: number = 42;\n```"} />
+    );
+    expect(container.querySelector('[data-testid="ai-code-block"]')).not.toBeNull();
+    expect(container.textContent).toContain("ts");
+    // Keyword 'const' and number '42' are highlighted as distinct spans.
+    expect(container.querySelectorAll("pre span span").length).toBeGreaterThan(0);
+    await fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(writeText).toHaveBeenCalledWith("const answer: number = 42;");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Code copied" })).toHaveTextContent("Copied");
+    });
+  });
+
+  it("keeps an unclosed code fence stable during streaming", () => {
+    const { container } = render(
+      <SafeMarkdown text={"```json\n{\"ready\": true"} streaming />
+    );
+    const block = container.querySelector('[data-testid="ai-code-block"]');
+    expect(block).not.toBeNull();
+    expect(block?.textContent).toContain("generating");
+    expect(container.querySelector("pre")).not.toBeNull();
+  });
+
+  it("wraps unsafe URLs and long continuous characters without creating anchors", () => {
+    const { container } = render(
+      <SafeMarkdown text={"[bad](javascript:alert(1)) " + "A".repeat(120) + " https://example.com/" + "x".repeat(120)} />
+    );
+    expect(container.querySelectorAll("a")).toHaveLength(0);
+    expect(container.querySelector(".break-words")?.className).toContain("overflow-wrap:anywhere");
+    expect(container.textContent).toContain("A".repeat(120));
+  });
+
+  it("renders strikethrough and horizontal rules", () => {
+    const { container } = render(<SafeMarkdown text={"~~removed~~\n\n---\n\nkept"} />);
+    expect(container.querySelector("del")).toHaveTextContent("removed");
+    expect(container.querySelector("hr")).not.toBeNull();
+    expect(container.textContent).toContain("kept");
   });
 });

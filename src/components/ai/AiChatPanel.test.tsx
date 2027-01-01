@@ -206,7 +206,7 @@ describe("AI chat dock and fixed panel (section 13)", () => {
     expect(callsTo("GET", `/api/ai/conversations/${CONV_A.conversationId}/messages`)).toHaveLength(0);
   });
 
-  it("03 desktop layout: fixed 420px right panel that does not squeeze the page", async () => {
+  it("03 desktop layout: fixed right panel sized for reading that does not squeeze the page", async () => {
     api(baseRoutes());
     const user = userEvent.setup();
     render(
@@ -218,7 +218,8 @@ describe("AI chat dock and fixed panel (section 13)", () => {
     await openPanel(user);
     const panel = screen.getByTestId("ai-chat-panel");
     expect(panel).toHaveClass("fixed");
-    expect(panel).toHaveClass("md:w-[420px]");
+    expect(panel).toHaveClass("md:w-[560px]");
+    expect(panel).toHaveClass("lg:w-[660px]");
     expect(panel).toHaveClass("md:rounded-2xl");
     // The page shell (footer) is still present and untouched behind the overlay.
     expect(screen.getByRole("contentinfo")).toBeInTheDocument();
@@ -643,7 +644,7 @@ describe("AI chat dock and fixed panel (section 13)", () => {
 
     await openPanel(user);
     const before = screen.getByTestId("ai-chat-panel");
-    const bubblesBefore = before.querySelectorAll(".space-y-4 > div").length;
+    const bubblesBefore = before.querySelectorAll('[data-testid="ai-message"]').length;
 
     await user.type(screen.getByLabelText("Message"), "same node please");
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -651,7 +652,7 @@ describe("AI chat dock and fixed panel (section 13)", () => {
 
     const after = screen.getByTestId("ai-chat-panel");
     expect(after).toBe(before); // identical DOM node → no remount
-    expect(after.querySelectorAll(".space-y-4 > div").length).toBe(bubblesBefore + 2);
+    expect(after.querySelectorAll('[data-testid="ai-message"]').length).toBe(bubblesBefore + 2);
   });
 
   // --- Phase 16: streaming ---------------------------------------------------
@@ -848,5 +849,149 @@ describe("AI chat dock and fixed panel (section 13)", () => {
       await screen.findByText(/This reply was cut off upstream/)
     ).toBeInTheDocument();
     expect(screen.getAllByText(/response \d+ ms/).length).toBe(1);
+  });
+
+  it("U1 composer auto-expands on long input and stays bounded", async () => {
+    api(baseRoutes());
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    await openPanel(user);
+    const textarea = screen.getByLabelText("Message");
+    expect(textarea.className).toContain("resize-none");
+    expect(textarea.className).toContain("max-h-40");
+    Object.defineProperty(textarea, "scrollHeight", { configurable: true, value: 300 });
+    await user.type(textarea, "line\nline\nline");
+    expect((textarea as HTMLTextAreaElement).style.height).toBe("160px");
+    expect((textarea as HTMLTextAreaElement).style.overflowY).toBe("auto");
+  });
+
+  it("U2 jump-to-latest button appears when reading history and returns to bottom", async () => {
+    if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    try {
+      api(baseRoutes({ "POST /api/ai/chat": () => chatReply(1) }));
+      const user = userEvent.setup();
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <App />
+        </MemoryRouter>
+      );
+      await openPanel(user);
+      await user.type(screen.getByLabelText("Message"), "scroll test");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      expect(await screen.findByText("Answer 1")).toBeInTheDocument();
+      const scroller = screen.getByTestId("ai-chat-scroll");
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+      Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 0 });
+      fireEvent.scroll(scroller);
+      const jump = screen.getByRole("button", { name: "Jump to latest message" });
+      expect(jump).toBeInTheDocument();
+      await user.click(jump);
+      expect(screen.queryByRole("button", { name: "Jump to latest message" })).not.toBeInTheDocument();
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("U3 history toggle works and stop shows a clear post-stop status", async () => {
+    api(
+      baseRoutes({
+        "POST /api/ai/chat/stream": () => sseReply([sseStart("req-u3"), sseDelta("half ")], { holdOpen: true }),
+      })
+    );
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    await openPanel(user);
+    await user.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    expect(screen.getByRole("button", { name: "Close conversation list" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close conversation list" }));
+
+    await user.type(screen.getByLabelText("Message"), "Stop soon");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("half");
+    await user.click(screen.getByRole("button", { name: "Stop generating" }));
+    expect(await screen.findByText(/Generation stopped/)).toBeInTheDocument();
+  });
+
+  it("U4 failed replies never expose internal error codes to end users", async () => {
+    api(baseRoutes({
+      "POST /api/ai/chat": () => ({
+        status: 504,
+        body: { ok: false, error: "AI_REQUEST_TIMEOUT", message: "The AI request timed out. Please try again." },
+      }),
+    }));
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    await openPanel(user);
+    await user.type(screen.getByLabelText("Message"), "Friendly error?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText(/This reply failed — the request timed out/)).toBeInTheDocument();
+    expect(screen.queryByText(/AI_REQUEST_TIMEOUT/)).not.toBeInTheDocument();
+  });
+
+  it("U5 streaming incremental markdown keeps a stable unclosed code fence", async () => {
+    api(
+      baseRoutes({
+        "POST /api/ai/chat/stream": () =>
+          sseReply([
+            sseStart("req-u5"),
+            sseDelta("```ts\nconst x = "),
+            sseDelta("1;"),
+            sseComplete(false),
+            "event: done\ndata: {\"ok\":true}\n\n",
+          ]),
+      })
+    );
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    await openPanel(user);
+    await user.type(screen.getByLabelText("Message"), "Code please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    const block = await screen.findByTestId("ai-code-block");
+    expect(block.textContent).toContain("const x = 1;");
+    expect(screen.getByRole("button", { name: "Copy code" })).toBeInTheDocument();
+  });
+
+  it("U6 responsive classes cover 1440/1280/768/390 breakpoints", async () => {
+    api(baseRoutes());
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    await openPanel(user);
+    const panel = screen.getByTestId("ai-chat-panel");
+    // 1440/1280 (lg): 660px panel; 768 (md): 560px panel; 390: full dvh.
+    expect(panel).toHaveClass("lg:w-[660px]");
+    expect(panel).toHaveClass("md:w-[560px]");
+    expect(panel).toHaveClass("w-full");
+    expect(panel).toHaveClass("h-[100dvh]");
+    const history = screen.getByRole("complementary", { name: "Conversation history" });
+    // Mobile: overlay drawer; desktop: static collapsible column.
+    expect(history).toHaveClass("absolute");
+    expect(history).toHaveClass("md:static");
+    expect(history).toHaveClass("md:w-48");
+    expect(history).toHaveClass("lg:w-56");
+    const scroller = screen.getByTestId("ai-chat-scroll");
+    expect(scroller.firstElementChild?.className).toContain("max-w-[720px]");
   });
 });
