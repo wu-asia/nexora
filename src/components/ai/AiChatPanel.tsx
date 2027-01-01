@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } fr
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
+  ArrowDown,
   Bot,
   ChevronDown,
   Loader2,
@@ -86,7 +87,7 @@ export default function AiChatPanel({ open, onClose }: { open: boolean; onClose:
       role="dialog"
       aria-label="Nexora AI chat"
       aria-hidden={!open}
-      className={`fixed right-0 top-0 z-40 flex h-[100dvh] w-full flex-col overflow-hidden border-l border-slate-200 bg-white shadow-2xl transition-transform duration-300 ease-out md:bottom-3 md:top-3 md:h-auto md:w-[420px] md:rounded-2xl ${
+      className={`fixed right-0 top-0 z-40 flex h-[100dvh] w-full flex-col overflow-hidden border-l border-slate-200 bg-white shadow-2xl transition-transform duration-300 ease-out md:bottom-4 md:top-4 md:h-[calc(100dvh-2rem)] md:w-[560px] md:rounded-2xl lg:w-[660px] ${
         open ? "translate-x-0" : "pointer-events-none translate-x-full"
       }`}
     >
@@ -122,21 +123,21 @@ export default function AiChatPanel({ open, onClose }: { open: boolean; onClose:
 
 function PanelHeader({ onClose }: { onClose: () => void }) {
   return (
-    <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-600 text-white">
+    <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white">
           <Bot className="h-5 w-5" />
         </span>
         <div className="min-w-0">
-          <h2 className="truncate text-sm font-bold text-slate-900">Nexora AI</h2>
-          <p className="truncate text-[11px] text-slate-500">AI customer service · replies stream in real time</p>
+          <h2 className="truncate text-sm font-bold tracking-tight text-slate-900">Nexora AI</h2>
+          <p className="truncate text-[11px] text-slate-500">AI assistant · real-time replies</p>
         </div>
       </div>
       <button
         type="button"
         onClick={onClose}
         aria-label="Close AI chat panel"
-        className="shrink-0 rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
       >
         <X className="h-4 w-4" />
       </button>
@@ -192,10 +193,13 @@ function ChatBody() {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const sendingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const scrollBoxRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const nearBottomRef = useRef(true);
   const activeIdRef = useRef<string | null>(null);
   // The conversation view the in-flight request belongs to ("new" while the
@@ -245,11 +249,24 @@ function ChatBody() {
 
   // 12.2: preserve the scroll position — auto-scroll only when the user is
   // already reading the bottom of the list (or after a conversation switch).
+  // Also follow incremental streaming content (placeholder patches in place
+  // without changing messages.length).
+  const lastContentLength = messages.length ? messages[messages.length - 1].content.length : 0;
   useEffect(() => {
     if (nearBottomRef.current) {
       bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
     }
-  }, [messages.length, sending]);
+  }, [messages.length, sending, lastContentLength]);
+
+  // Auto-expanding composer: grows with content up to 160px, then scrolls.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const next = Math.min(Math.max(el.scrollHeight, 44), 160);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > 160 ? "auto" : "hidden";
+  }, [input]);
 
   // 12.1: visible, self-updating wait indicator while the model works.
   useEffect(() => {
@@ -265,12 +282,40 @@ function ChatBody() {
     const el = scrollBoxRef.current;
     if (!el) return;
     nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    setShowJumpToLatest(!nearBottomRef.current && messages.length > 0);
+  }
+
+  function jumpToLatest() {
+    nearBottomRef.current = true;
+    setShowJumpToLatest(false);
+    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
+  }
+
+  /** Desktop collapses the sidebar column; mobile opens/closes the drawer. */
+  function toggleHistory() {
+    if (typeof window !== "undefined" && window.matchMedia?.("(min-width: 768px)").matches) {
+      setSidebarCollapsed((v) => !v);
+      return;
+    }
+    setSidebarOpen((v) => !v);
+  }
+
+  /** Friendly, non-technical explanation for a persisted failed message. */
+  function describeMessageFailure(code: string | null): string {
+    if (["AI_REQUEST_TIMEOUT", "request_timeout", "ai_request_timeout"].includes(code ?? "")) {
+      return "This reply failed — the request timed out. Your message was kept; use Retry to try again.";
+    }
+    if (["AI_QUOTA_EXCEEDED", "ai_quota_exceeded", "AI_RATE_LIMITED", "ai_rate_limited"].includes(code ?? "")) {
+      return "This reply failed because the usage limit was reached. Your message was kept; use Retry later.";
+    }
+    return "This reply failed. Your message was kept; use Retry to try again.";
   }
 
   function newConversation() {
     setActiveId(null);
     setMessages([]);
     nearBottomRef.current = true;
+    setShowJumpToLatest(false);
     setSidebarOpen(false);
     setSendError(null);
     setRetryText(null);
@@ -282,6 +327,7 @@ function ChatBody() {
   function selectConversation(id: string) {
     setActiveId(id);
     setSidebarOpen(false);
+    setShowJumpToLatest(false);
     setSendError(null);
     setRetryText(null);
     setNotice("");
@@ -484,6 +530,7 @@ function ChatBody() {
   /** User stop button: cancels the in-flight stream (no auto second request). */
   function stopStreaming() {
     streamAbortRef.current?.abort();
+    setNotice("Generation stopped. You can send a new message when you're ready.");
   }
 
   /** Original Phase 12/13 non-streaming turn — also the stale-build fallback. */
@@ -638,10 +685,22 @@ function ChatBody() {
   const activeConversation = conversations.find((c) => c.conversationId === activeId);
 
   return (
-    <div className="flex min-h-0 flex-1">
-      {/* Conversation history — collapsible on mobile */}
+    <div className="relative flex min-h-0 flex-1">
+      {/* Mobile history backdrop */}
+      {sidebarOpen && (
+        <button
+          type="button"
+          aria-label="Close conversation list"
+          onClick={() => setSidebarOpen(false)}
+          className="absolute inset-0 z-10 bg-slate-900/30 md:hidden"
+        />
+      )}
+
+      {/* Conversation history: drawer on mobile, collapsible column on desktop */}
       <aside
-        className={`${sidebarOpen ? "flex" : "hidden"} w-full shrink-0 flex-col border-r border-slate-200 bg-slate-50 md:flex md:w-52`}
+        className={`${sidebarOpen ? "flex" : "hidden"} absolute inset-y-0 left-0 z-20 w-[min(280px,86%)] shrink-0 flex-col border-r border-slate-200 bg-slate-50 shadow-xl md:static md:z-auto md:w-48 md:shadow-none lg:w-56 ${
+          sidebarCollapsed ? "md:hidden" : "md:flex"
+        }`}
         aria-label="Conversation history"
       >
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5">
@@ -652,35 +711,37 @@ function ChatBody() {
           {loadingConversations ? (
             <p role="status" className="p-3 text-xs text-slate-500">Loading…</p>
           ) : conversations.length === 0 ? (
-            <p className="p-3 text-xs text-slate-500">No conversations yet. Send a message to start one.</p>
+            <p className="p-3 text-xs leading-relaxed text-slate-500">No conversations yet. Send a message to start one.</p>
           ) : (
-            <ul className="divide-y divide-slate-200">
+            <ul className="divide-y divide-slate-200/80">
               {conversations.map((c) => (
                 <li key={c.conversationId} className={activeId === c.conversationId ? "bg-brand-50" : ""}>
-                  <div className="flex items-start gap-1 px-1.5 py-1.5">
+                  <div className="flex items-start gap-1 px-1.5 py-1">
                     <button
                       type="button"
                       onClick={() => selectConversation(c.conversationId)}
-                      className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left"
+                      className={`min-w-0 flex-1 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        activeId === c.conversationId ? "text-brand-800" : "hover:bg-slate-100"
+                      }`}
                     >
                       <p className="truncate text-[13px] font-medium text-slate-800">{c.title || "Untitled conversation"}</p>
                       <p className="mt-0.5 truncate text-[10px] text-slate-500">{c.messageCount} messages</p>
                     </button>
                     {confirming === c.conversationId ? (
-                      <div className="flex shrink-0 flex-col gap-1">
+                      <div className="flex shrink-0 flex-col gap-1 pt-1">
                         <button
                           type="button"
                           disabled={deleting !== null}
                           onClick={() => void remove(c.conversationId)}
                           aria-label={`Confirm delete ${c.title}`}
-                          className="rounded border border-red-300 bg-red-50 px-1 py-0.5 text-[10px] text-red-700"
+                          className="rounded border border-red-300 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 disabled:opacity-60"
                         >
                           Confirm
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirming(null)}
-                          className="rounded border border-slate-200 px-1 py-0.5 text-[10px] text-slate-600"
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600"
                         >
                           Cancel
                         </button>
@@ -690,9 +751,9 @@ function ChatBody() {
                         type="button"
                         onClick={() => setConfirming(c.conversationId)}
                         aria-label={`Delete ${c.title}`}
-                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
@@ -704,24 +765,24 @@ function ChatBody() {
       </aside>
 
       {/* Chat column */}
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Panel sub-bar: current conversation + new conversation */}
+      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Panel sub-bar: history toggle + current conversation + new chat */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
           <button
             type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
+            onClick={toggleHistory}
             aria-label="Toggle conversation list"
-            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 md:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
           >
-            {sidebarOpen ? <X className="h-3.5 w-3.5" /> : <Menu className="h-3.5 w-3.5" />}
+            {sidebarCollapsed || sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
-          <p className="min-w-0 flex-1 truncate text-xs text-slate-500" aria-label="Current conversation">
+          <p className="min-w-0 flex-1 truncate text-xs font-medium text-slate-600" aria-label="Current conversation">
             {activeConversation ? `Current: ${activeConversation.title || "Untitled conversation"}` : "New conversation"}
           </p>
           <button
             type="button"
             onClick={newConversation}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-brand-200 bg-brand-50 px-2 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-2 text-xs font-semibold text-brand-700 transition-colors hover:bg-brand-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
           >
             <MessageSquarePlus className="h-3.5 w-3.5" />
             New
@@ -732,51 +793,70 @@ function ChatBody() {
           ref={scrollBoxRef}
           onScroll={handleScroll}
           data-testid="ai-chat-scroll"
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5"
         >
-          {loadError && (
-            <p role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              {loadError}
-            </p>
-          )}
-          {notice && (
-            <p role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{notice}</p>
-          )}
-
-          {loadingMessages ? (
-            <p role="status" className="flex items-center gap-2 text-sm text-slate-500">
-              <Loader2 className="h-4 w-4 animate-spin" /> Loading messages…
-            </p>
-          ) : messages.length === 0 ? (
-            <div className="flex h-full min-h-[180px] flex-col items-center justify-center text-center">
-              <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
-                <Bot className="h-6 w-6" />
-              </span>
-              <h3 className="mt-3 text-base font-bold text-slate-900">Welcome to Nexora AI</h3>
-              <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                Ask about our services, technical support or anything else. Your conversations
-                are saved so you can continue them later.
+          <div className="mx-auto w-full max-w-[720px]">
+            {loadError && (
+              <p role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                {loadError}
               </p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {messages.map((m) => (
-                <MessageBubble key={m.messageId} message={m} />
-              ))}
-            </div>
-          )}
+            )}
+            {notice && (
+              <p role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{notice}</p>
+            )}
 
-          {sending && (
-            <p role="status" className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {firstDeltaSeen
-                ? "Receiving the reply…"
-                : `Nexora AI is thinking…${waitingSeconds > 0 ? ` (${waitingSeconds}s elapsed)` : ""}`}
-            </p>
-          )}
-          <div ref={bottomRef} />
+            {loadingMessages ? (
+              <p role="status" className="flex items-center gap-2 text-sm text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin" /> Loading messages…
+              </p>
+            ) : messages.length === 0 ? (
+              <div className="flex h-full min-h-[180px] flex-col items-center justify-center text-center">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
+                  <Bot className="h-6 w-6" />
+                </span>
+                <h3 className="mt-3 text-base font-bold text-slate-900">Welcome to Nexora AI</h3>
+                <p className="mt-2 max-w-sm text-xs leading-relaxed text-slate-500">
+                  Ask about our services, technical support or anything else. Your conversations
+                  are saved so you can continue them later.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {messages.map((m, idx) => (
+                  <MessageBubble
+                    key={m.messageId}
+                    message={m}
+                    describeFailureText={describeMessageFailure}
+                    streaming={sending && idx === messages.length - 1 && m.role === "assistant" && m.status !== "pending"}
+                  />
+                ))}
+              </div>
+            )}
+
+            {sending && (
+              <p role="status" className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {firstDeltaSeen
+                  ? "Receiving the reply…"
+                  : `Nexora AI is thinking…${waitingSeconds > 0 ? ` (${waitingSeconds}s elapsed)` : ""}`}
+              </p>
+            )}
+            <div ref={bottomRef} />
+          </div>
         </div>
+
+        {showJumpToLatest && (
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            aria-label="Jump to latest message"
+            className="absolute bottom-40 right-5 z-10 inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 shadow-md transition-colors hover:border-brand-300 hover:text-brand-700"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+            Latest
+          </button>
+        )}
 
         {failure && (
           <div role="alert" className="mx-3 mb-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
@@ -807,49 +887,51 @@ function ChatBody() {
           </div>
         )}
 
-        <div className="shrink-0 border-t border-slate-200 p-3">
-          <label htmlFor="ai-chat-message" className="sr-only">Message</label>
-          <textarea
-            id="ai-chat-message"
-            value={input}
-            maxLength={MAX_MESSAGE_CHARS}
-            rows={2}
-            onChange={(e) => {
-              setInput(e.target.value);
-              if (validationError) setValidationError("");
-            }}
-            onKeyDown={handleKeyDown}
-            placeholder="Ask Nexora AI anything…"
-            className="max-h-40 min-h-[2.5rem] w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-          />
-          {validationError && (
-            <p role="alert" className="mt-1 text-xs text-red-600">{validationError}</p>
-          )}
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <span className="text-[10px] text-slate-400">
-              {input.length}/{MAX_MESSAGE_CHARS} · <kbd className="font-sans">Enter</kbd> send ·{" "}
-              <kbd className="font-sans">Shift+Enter</kbd> newline
-            </span>
-            {sending ? (
-              <button
-                type="button"
-                onClick={stopStreaming}
-                aria-label="Stop generating"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Square className="h-3.5 w-3.5" />
-                Stop
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={submit}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-700"
-              >
-                <Send className="h-4 w-4" />
-                Send
-              </button>
+        <div className="shrink-0 border-t border-slate-200 bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-4">
+          <div className="mx-auto w-full max-w-[720px]">
+            <label htmlFor="ai-chat-message" className="sr-only">Message</label>
+            <textarea
+              ref={textareaRef}
+              id="ai-chat-message"
+              value={input}
+              maxLength={MAX_MESSAGE_CHARS}
+              rows={1}
+              onChange={(e) => {
+                setInput(e.target.value);
+                if (validationError) setValidationError("");
+              }}
+              onKeyDown={handleKeyDown}
+              placeholder="Ask Nexora AI anything…"
+              className="max-h-40 min-h-[44px] w-full resize-none rounded-xl border border-slate-300 bg-slate-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 transition-colors focus:border-brand-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+            />
+            {validationError && (
+              <p role="alert" className="mt-1 text-xs text-red-600">{validationError}</p>
             )}
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-[10px] text-slate-400">
+                {sending ? "Press Stop to start a new message" : `${input.length}/${MAX_MESSAGE_CHARS} · Enter send · Shift+Enter newline`}
+              </span>
+              {sending ? (
+                <button
+                  type="button"
+                  onClick={stopStreaming}
+                  aria-label="Stop generating"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={submit}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 text-sm font-semibold text-white transition-colors hover:bg-brand-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500"
+                >
+                  <Send className="h-4 w-4" />
+                  Send
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -857,15 +939,33 @@ function ChatBody() {
   );
 }
 
-const MessageBubble = memo(function MessageBubble({ message }: { message: AiChatMessage }) {
+const MessageBubble = memo(function MessageBubble({
+  message,
+  streaming = false,
+  describeFailureText,
+}: {
+  message: AiChatMessage;
+  streaming?: boolean;
+  describeFailureText?: (code: string | null) => string;
+}) {
   const isUser = message.role === "user";
   const truncated = message.errorCode === "AI_STREAM_TRUNCATED";
   return (
-    <div className={`flex gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${isUser ? "bg-slate-200 text-slate-600" : "bg-brand-600 text-white"}`}>
-        {isUser ? <UserRound className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
+    <div data-testid="ai-message" className={`flex min-w-0 gap-2.5 ${isUser ? "flex-row-reverse" : ""}`}>
+      <span
+        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+          isUser ? "bg-slate-100 text-slate-600" : "bg-brand-600 text-white"
+        }`}
+      >
+        {isUser ? <UserRound className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
       </span>
-      <div className={`max-w-[85%] rounded-2xl px-3 py-2.5 sm:max-w-[80%] ${isUser ? "bg-brand-600 text-white" : "border border-slate-200 bg-slate-50"}`}>
+      <div
+        className={`min-w-0 max-w-[88%] rounded-2xl px-3.5 py-2.5 sm:max-w-[82%] ${
+          isUser
+            ? "rounded-br-md bg-brand-600 text-white"
+            : "rounded-bl-md border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+        }`}
+      >
         {message.status === "pending" ? (
           <p className="flex items-center gap-2 text-sm text-slate-500">
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating a reply…
@@ -873,30 +973,33 @@ const MessageBubble = memo(function MessageBubble({ message }: { message: AiChat
         ) : message.status === "cancelled" ? (
           <p className="text-xs text-slate-500">You stopped this reply.</p>
         ) : message.status === "failed" ? (
-          <p className="text-xs text-red-600">
-            This reply failed{message.errorCode ? ` (${message.errorCode})` : ""}.
-            {typeof message.clientWaitMs === "number" ? ` Waited ${formatSeconds(message.clientWaitMs)} before failing.` : ""}{" "}
-            Your message was kept; use Retry to try again.
+          <p className="text-xs leading-relaxed text-red-700">
+            {describeFailureText?.(message.errorCode) ?? "This reply failed. Your message was kept; use Retry to try again."}
+            {typeof message.clientWaitMs === "number" ? ` Waited ${formatSeconds(message.clientWaitMs)} before failing.` : ""}
           </p>
         ) : isUser ? (
-          <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed [overflow-wrap:anywhere]">{message.content}</p>
         ) : (
           <>
-            <SafeMarkdown text={message.content} />
+            <SafeMarkdown text={message.content} streaming={streaming} />
+            {streaming && (
+              <span aria-hidden="true" className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-brand-500 align-middle" />
+            )}
             {truncated && (
-              <p className="mt-1 text-xs text-amber-700">
+              <p className="mt-1.5 text-xs text-amber-700">
                 This reply was cut off upstream — the content above may be incomplete.
               </p>
             )}
           </>
         )}
-        <p className={`mt-1.5 text-[10px] ${isUser ? "text-brand-100" : "text-slate-400"}`}>
-          {message.model ? `${message.model} · ` : ""}
-          {formatTicketTime(message.createdAt)}
-          {typeof message.clientWaitMs === "number"
-            ? ` · waited ${formatSeconds(message.clientWaitMs)}`
-            : ""}
-        </p>
+        {!streaming && (
+          <p className={`mt-1.5 text-[10px] ${isUser ? "text-brand-100" : "text-slate-400"}`}>
+            {formatTicketTime(message.createdAt)}
+            {typeof message.clientWaitMs === "number"
+              ? ` · waited ${formatSeconds(message.clientWaitMs)}`
+              : ""}
+          </p>
+        )}
         {message.timing && (
           <details className="mt-1 text-[10px] text-slate-400">
             <summary className="inline-flex cursor-pointer select-none items-center gap-0.5">
