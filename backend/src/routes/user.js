@@ -2,6 +2,7 @@ import express from "express";
 import { config } from "../config/index.js";
 import { rateLimit } from "../middleware/rateLimit.js";
 import { requireUserSession, requireUserCsrf } from "../middleware/userSession.js";
+import { requireTurnstile } from "../middleware/turnstile.js";
 import * as userAuth from "../services/userAuth.js";
 import * as userTickets from "../services/userTickets.js";
 import { hashIp } from "../utils/token.js";
@@ -63,7 +64,7 @@ router.get("/tickets", (req, res, next) => {
 });
 
 /** POST /api/user/tickets — submit a ticket owned by the signed-in account. */
-router.post("/tickets", ticketCreateLimit, (req, res, next) => {
+router.post("/tickets", ticketCreateLimit, requireTurnstile("ticket_submit"), (req, res, next) => {
   try {
     const result = userTickets.createUserTicket({
       user: req.user,

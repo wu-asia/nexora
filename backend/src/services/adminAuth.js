@@ -315,7 +315,42 @@ export function findSession(token) {
   return adminRepo.findValidSession(sha256(token));
 }
 
+/**
+ * Deterministic, session-bound CSRF token: HMAC(FORM_SECRET, session id).
+ *
+ * The plaintext token is never stored, so it can be re-derived at any time —
+ * that is what lets the console /me endpoints re-issue it to a session
+ * restored from the HttpOnly cookie (new tab, restarted browser, cleared
+ * sessionStorage) instead of leaving the operator authenticated but unable to
+ * perform any write. An attacker with a database copy still cannot compute it
+ * without the server-side FORM_SECRET, and the token is useless without the
+ * session cookie. Sessions created before this change keep their stored
+ * random token: csrfMatches accepts both. During impersonation the session
+ * id stays the Owner's, so the Owner token keeps working there too.
+ */
+export function deriveSessionCsrfToken(sessionId) {
+  if (!sessionId) return "";
+  return crypto
+    .createHmac("sha256", config.formSecret)
+    .update(`nexora-csrf-v1:admin:${sessionId}`)
+    .digest("hex");
+}
+
+/** The CSRF token a client of this session should present on writes. */
+export function sessionCsrfToken(session) {
+  return deriveSessionCsrfToken(session?.session_id);
+}
+
 export function csrfMatches(session, csrfToken) {
+  if (typeof csrfToken !== "string" || csrfToken.length === 0) return false;
+  // Current scheme: deterministic HMAC over the session id.
+  if (
+    session?.session_id &&
+    digestEquals(sha256(csrfToken), sha256(deriveSessionCsrfToken(session.session_id)))
+  ) {
+    return true;
+  }
+  // Legacy scheme: the random token issued at login, stored hashed.
   return Boolean(session?.csrf_hash) && digestEquals(sha256(csrfToken), session.csrf_hash);
 }
 

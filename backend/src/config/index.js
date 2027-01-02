@@ -336,6 +336,57 @@ export const config = {
     min: 1,
   }),
 
+  // --- Cloudflare Turnstile (server-side siteverify) -------------------------
+  // The widget already exists on the Cloudflare dashboard; this backend only
+  // verifies tokens. The secret is read from the existing TURNSTILE_SECRET_KEY
+  // variable in .env; TURNSTILE_SECRET (the name used in Cloudflare's official
+  // integration guide) is accepted as a fallback alias so either naming works.
+  // The value is never logged, never returned and never written to Git.
+  turnstileSecretKey: optional("TURNSTILE_SECRET_KEY", "") || optional("TURNSTILE_SECRET", ""),
+  // Enforcement is unconditional in production (fail closed): when the secret
+  // is missing there, every protected endpoint rejects instead of silently
+  // skipping verification. Non-production defaults to off so local development
+  // and the test suite keep working without network access; tests opt in via
+  // TURNSTILE_ENFORCED=true.
+  turnstileEnforced: bool("TURNSTILE_ENFORCED", isProduction),
+  turnstileSiteverifyTimeoutMs: int("TURNSTILE_SITEVERIFY_TIMEOUT_MS", 10000, {
+    min: 1000,
+    max: 30000,
+  }),
+  // Hostnames the widget is allowed to run on, compared against the hostname
+  // siteverify echoes back. Default: the hostnames of ALLOWED_ORIGINS plus
+  // PUBLIC_ORIGIN plus the backup Pages domain. localhost/127.0.0.1 are always
+  // stripped in production, regardless of how the list was configured.
+  turnstileAllowedHostnames: (() => {
+    const raw = optional("TURNSTILE_ALLOWED_HOSTNAMES", "");
+    let hostnames;
+    if (raw) {
+      hostnames = raw
+        .split(",")
+        .map((value) => value.trim().toLowerCase().replace(/\/+$/, ""))
+        .filter(Boolean);
+    } else {
+      const derived = new Set(["nexora-lfb.pages.dev"]);
+      const sources = [...allowedOrigins, publicOrigin];
+      for (const source of sources) {
+        try {
+          derived.add(new URL(source).hostname.toLowerCase());
+        } catch {
+          // A bare hostname (no scheme) is accepted as-is.
+          const bare = source.trim().toLowerCase().replace(/\/+$/, "");
+          if (bare) derived.add(bare);
+        }
+      }
+      hostnames = [...derived];
+    }
+    if (isProduction) {
+      hostnames = hostnames.filter(
+        (value) => value !== "localhost" && value !== "127.0.0.1"
+      );
+    }
+    return hostnames;
+  })(),
+
   // --- Contact form limits (existing feature, unchanged defaults) ---
   rateLimitPerIp: int("RATE_LIMIT_PER_IP", 3),
   rateLimitIpWindowSeconds: int("RATE_LIMIT_IP_WINDOW_SECONDS", 600, { min: 1 }),

@@ -390,6 +390,7 @@ export const registerAccount = (input: {
   email: string;
   password: string;
   displayName?: string;
+  turnstileToken?: string;
 }) => post<AccountCodeResult>("/api/auth/register", input);
 
 export const verifyAccountEmail = (email: string, code: string) =>
@@ -401,15 +402,27 @@ export const verifyAccountEmail = (email: string, code: string) =>
 export const resendAccountVerification = (email: string) =>
   post<AccountCodeResult>("/api/auth/resend-verification", { email });
 
-export const loginAccount = (email: string, password: string) =>
-  post<AccountSession>("/api/auth/login", { email, password });
+export const loginAccount = (email: string, password: string, turnstileToken?: string) =>
+  post<AccountSession>("/api/auth/login", { email, password, turnstileToken });
 
 export const logoutAccount = () => post("/api/auth/logout");
 
-export const accountMe = () => get<{ ok: true; user: AccountUser }>("/api/auth/me");
+export const accountMe = () =>
+  get<{ ok: true; user: AccountUser; csrfToken?: string }>("/api/auth/me").then(
+    (result) => {
+      // A cookie-restored session (new tab, restarted browser, cleared
+      // storage) is authenticated but used to have no usable CSRF token,
+      // which made every write fail until a manual re-login. The server now
+      // re-issues the session-bound token here; adopt it transparently.
+      if (result.ok && result.csrfToken) {
+        setAccountCsrfToken(result.csrfToken);
+      }
+      return result;
+    }
+  );
 
-export const forgotAccountPassword = (email: string) =>
-  post<AccountCodeResult>("/api/auth/forgot-password", { email });
+export const forgotAccountPassword = (email: string, turnstileToken?: string) =>
+  post<AccountCodeResult>("/api/auth/forgot-password", { email, turnstileToken });
 
 export const resetAccountPassword = (email: string, code: string, newPassword: string) =>
   post("/api/auth/reset-password", { email, code, newPassword });
@@ -430,6 +443,7 @@ export const createAccountTicket = (input: {
   title: string;
   description: string;
   name?: string;
+  turnstileToken?: string;
 }) => post<CreatedAccountTicket>("/api/user/tickets", input);
 
 export const replyAccountTicket = (id: string, body: string) =>

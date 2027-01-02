@@ -54,6 +54,8 @@ export interface CreateTicketInput {
   formToken: string;
   /** Server-signed proof that `email` passed verification. */
   emailProofToken: string;
+  /** Cloudflare Turnstile token — verified server-side via siteverify. */
+  turnstileToken?: string;
 }
 
 export interface CreatedTicketSummary {

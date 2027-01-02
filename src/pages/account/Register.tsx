@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import SEO from "../../components/SEO";
 import AuthShell, { inputClass } from "../../components/account/AuthShell";
+import TurnstileWidget, { type TurnstileHandle } from "../../components/TurnstileWidget";
 import CodeInput from "../../components/CodeInput";
 import {
   loginAccount,
@@ -45,6 +46,8 @@ export default function Register() {
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const signupCaptchaRef = useRef<TurnstileHandle>(null);
+  const loginCaptchaRef = useRef<TurnstileHandle>(null);
 
   const normalizedEmail = email.trim().toLowerCase();
 
@@ -90,11 +93,15 @@ export default function Register() {
       email: normalizedEmail,
       password,
       displayName: displayName.trim() || undefined,
+      turnstileToken: signupCaptchaRef.current?.getToken() || undefined,
     });
     inFlight.current = false;
     setBusy(false);
 
     if (!result.ok) {
+      // Tokens are single-use: the attempt may have consumed the challenge,
+      // so always re-arm the widget before the user retries.
+      signupCaptchaRef.current?.reset();
       if (result.fields) {
         setFieldErrors({
           displayName: result.fields.displayName,
@@ -136,7 +143,11 @@ export default function Register() {
     }
 
     // Sign in immediately with the password from this form (held in memory).
-    const login = await loginAccount(normalizedEmail, password);
+    const login = await loginAccount(
+      normalizedEmail,
+      password,
+      loginCaptchaRef.current?.getToken() || undefined
+    );
     inFlight.current = false;
     setBusy(false);
 
@@ -145,6 +156,7 @@ export default function Register() {
       navigate("/account", { replace: true });
       return;
     }
+    loginCaptchaRef.current?.reset();
     navigate("/login?verified=1", { replace: true });
   }
 
@@ -323,6 +335,12 @@ export default function Register() {
                 )}
               </div>
 
+              <TurnstileWidget
+                ref={signupCaptchaRef}
+                action="signup"
+                caption="This form is protected by Cloudflare Turnstile."
+              />
+
               <button
                 type="submit"
                 disabled={busy}
@@ -361,6 +379,12 @@ export default function Register() {
                   autoFocus
                 />
               </div>
+
+              <TurnstileWidget
+                ref={loginCaptchaRef}
+                action="login"
+                caption="Verifying that this sign-in is human before you enter your account."
+              />
 
               <button
                 type="submit"

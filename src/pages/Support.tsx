@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import SEO from "../components/SEO";
 import EmailVerificationCard from "../components/support/EmailVerificationCard";
+import TurnstileWidget, { type TurnstileHandle } from "../components/TurnstileWidget";
 import {
   createTicket,
   getFeedbackMeta,
@@ -94,6 +95,7 @@ export default function Support() {
 
   const formTokenRef = useRef("");
   const submittingRef = useRef(false);
+  const supportCaptchaRef = useRef<TurnstileHandle>(null);
 
   const normalizedEmail = formData.email.trim().toLowerCase();
   const verification = useEmailVerification({ email: normalizedEmail });
@@ -210,9 +212,11 @@ export default function Support() {
           title: formData.title.trim(),
           description: formData.description.trim(),
           name: formData.name.trim() || undefined,
+          turnstileToken: supportCaptchaRef.current?.getToken() || undefined,
         });
 
         if (result.ok) {
+          supportCaptchaRef.current?.reset();
           setCreated({
             reference: result.reference,
             title: result.ticket.title || formData.title.trim(),
@@ -223,6 +227,9 @@ export default function Support() {
           setHoneypot("");
           return;
         }
+
+        // Tokens are single-use: re-arm the widget for the next attempt.
+        supportCaptchaRef.current?.reset();
 
         if (result.fields) {
           const fields: FormErrors = {};
@@ -276,9 +283,11 @@ export default function Support() {
         website: honeypot,
         formToken: formTokenRef.current,
         emailProofToken: verification.proofToken,
+        turnstileToken: supportCaptchaRef.current?.getToken() || undefined,
       });
 
       if (result.ok && result.reference && result.accessToken) {
+        supportCaptchaRef.current?.reset();
         saveTicketCredentials({
           reference: result.reference,
           accessToken: result.accessToken,
@@ -299,11 +308,14 @@ export default function Support() {
 
       if (result.ok) {
         // Honeypot path: the backend deliberately answers 201 with no ticket.
+        supportCaptchaRef.current?.reset();
         setStatus("error");
         setSubmitError("The submission was not confirmed. Refresh the page and try again.");
         return;
       }
 
+      // Tokens are single-use: re-arm the widget for the next attempt.
+      supportCaptchaRef.current?.reset();
       if (result.code === "validation_failed" && result.fields) {
         setErrors(result.fields);
         setSubmitError("Check the fields highlighted in the form.");
@@ -721,6 +733,16 @@ export default function Support() {
                           onChange={(e) => setHoneypot(e.target.value)}
                         />
                       </div>
+
+                      <TurnstileWidget
+                        ref={supportCaptchaRef}
+                        action={signedIn ? "ticket_submit" : "guest_ticket"}
+                        caption={
+                          signedIn
+                            ? "Ticket submissions are protected by Cloudflare Turnstile."
+                            : "Guest tickets are protected by Cloudflare Turnstile."
+                        }
+                      />
 
                       <button
                         type="submit"

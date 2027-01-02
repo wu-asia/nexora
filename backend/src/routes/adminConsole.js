@@ -18,6 +18,7 @@ import {
   requirePermission,
 } from "../middleware/adminRoles.js";
 import * as adminPermissions from "../services/adminPermissions.js";
+import { sessionCsrfToken } from "../services/adminAuth.js";
 import * as tickets from "../services/adminTickets.js";
 import { audit } from "../services/audit.js";
 import { dashboard } from "../services/adminDashboard.js";
@@ -70,6 +71,11 @@ router.get("/me", (req, res) => {
     actor: req.actor ? req.actor : null,
     impersonation: req.impersonation ? req.impersonation : null,
     permissions: adminPermissions.effectivePermissionsForAdmin(req.admin.id),
+    // Session-bound CSRF token re-issued to cookie-restored sessions (new tab,
+    // restarted browser, cleared sessionStorage). Same-origin reads only (CORS);
+    // useless without the session cookie. During impersonation this is derived
+    // from the Owner session id, matching the impersonation CSRF digest.
+    csrfToken: sessionCsrfToken(req.adminSession),
   });
 });
 

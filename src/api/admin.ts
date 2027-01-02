@@ -301,17 +301,33 @@ export const adminPasswordLogin = (email: string, password: string) =>
 // The console capabilities are computed server-side and returned only by the
 // console endpoint. `/auth/me` authenticates but omits `permissions`, so using
 // it here made every role see an empty navigation in AdminLayout.
+//
+// Both /me endpoints now also re-issue the session-bound CSRF token: a session
+// restored from the HttpOnly cookie (new tab, restarted browser, cleared
+// sessionStorage) was previously authenticated but unable to perform any
+// write — the reported "The security token is missing or invalid" failure.
+// Adopting the token here transparently repairs that state on boot.
 export const adminMe = () =>
   get<
     AdminSession & {
       permissions: AdminPermissions;
       actor: AdminIdentity | null;
       impersonation: ImpersonationState | null;
+      csrfToken?: string;
     }
-  >("/api/admin/console/me");
+  >("/api/admin/console/me").then((result) => {
+    if (result.ok && result.csrfToken) setCsrfToken(result.csrfToken);
+    return result;
+  });
 
 /** Auth-only identity check: remains reachable during a forced password change. */
-export const adminAuthMe = () => get<{ ok: true; admin: AdminIdentity }>("/api/admin/auth/me");
+export const adminAuthMe = () =>
+  get<{ ok: true; admin: AdminIdentity; csrfToken?: string }>(
+    "/api/admin/auth/me"
+  ).then((result) => {
+    if (result.ok && result.csrfToken) setCsrfToken(result.csrfToken);
+    return result;
+  });
 
 export const adminChangePassword = (currentPassword: string, newPassword: string) =>
   post<{ ok: true; admin: AdminIdentity; sessionsRevoked: number }>(

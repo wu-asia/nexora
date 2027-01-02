@@ -2,6 +2,7 @@ import express from "express";
 import { config } from "../config/index.js";
 import * as feedbackController from "../controllers/feedback.js";
 import { rateLimit } from "../middleware/rateLimit.js";
+import { requireTurnstile } from "../middleware/turnstile.js";
 import { hashIp } from "../utils/token.js";
 
 const router = express.Router();
@@ -41,6 +42,7 @@ router.post(
     windowSeconds: config.feedbackRateLimitGlobalWindowSeconds,
     message: "The support desk is receiving a high volume of requests. Please try again shortly.",
   }),
+  requireTurnstile("guest_ticket"),
   feedbackController.submitFeedback
 );
 

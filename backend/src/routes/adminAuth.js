@@ -15,6 +15,7 @@ import {
   verifyAdminCode,
   loginWithPassword,
   sessionIdFromToken,
+  sessionCsrfToken,
 } from "../services/adminAuth.js";
 import { recordSecurityEvent } from "../services/adminSecurity.js";
 import * as impersonationRepo from "../repositories/adminImpersonations.js";
@@ -207,7 +208,13 @@ router.post("/password", loginIpLimit, loginUserLimit, requireEmail, requirePass
 
 /** GET /api/admin/auth/me — restores the console after a page refresh. */
 router.get("/me", requireAdminSession, (req, res) => {
-  return res.json({ ok: true, admin: req.admin });
+  return res.json({
+    ok: true,
+    admin: req.admin,
+    // Re-issued for cookie-restored sessions so the forced-password-change
+    // flow can complete its own write (change-password) after a refresh.
+    csrfToken: sessionCsrfToken(req.adminSession),
+  });
 });
 
 /**

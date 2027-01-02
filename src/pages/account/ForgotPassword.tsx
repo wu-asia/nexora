@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertCircle, Loader2, MailCheck } from "lucide-react";
 import SEO from "../../components/SEO";
 import AuthShell, { inputClass } from "../../components/account/AuthShell";
+import TurnstileWidget, { type TurnstileHandle } from "../../components/TurnstileWidget";
 import { forgotAccountPassword } from "../../api/account";
 
 export default function ForgotPassword() {
@@ -12,6 +13,7 @@ export default function ForgotPassword() {
   const [fieldError, setFieldError] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const captchaRef = useRef<TurnstileHandle>(null);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -30,11 +32,16 @@ export default function ForgotPassword() {
     inFlight.current = true;
     setBusy(true);
 
-    const result = await forgotAccountPassword(cleanEmail);
+    const result = await forgotAccountPassword(
+      cleanEmail,
+      captchaRef.current?.getToken() || undefined
+    );
     inFlight.current = false;
     setBusy(false);
 
     if (!result.ok) {
+      // Tokens are single-use: re-arm the widget for the next attempt.
+      captchaRef.current?.reset();
       if (result.fields?.email) setFieldError(result.fields.email);
       setError(result.message);
       return;
@@ -111,6 +118,12 @@ export default function ForgotPassword() {
                   </p>
                 )}
               </div>
+
+              <TurnstileWidget
+                ref={captchaRef}
+                action="password_reset"
+                caption="Password reset requests are protected by Cloudflare Turnstile."
+              />
 
               <button
                 type="submit"

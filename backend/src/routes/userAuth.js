@@ -11,6 +11,7 @@ import * as userAuth from "../services/userAuth.js";
 import { hashIp } from "../utils/token.js";
 import { isValidEmail, normalizeEmail } from "../utils/validation.js";
 import { AppError } from "../utils/errors.js";
+import { requireTurnstile } from "../middleware/turnstile.js";
 
 /**
  * Registered user authentication routes, mounted at /api/auth.
@@ -77,7 +78,7 @@ function requireLoginFields(req, _res, next) {
 }
 
 /** POST /api/auth/register — create an unverified account and email a code. */
-router.post("/register", sendIpLimit, async (req, res, next) => {
+router.post("/register", sendIpLimit, requireTurnstile("signup"), async (req, res, next) => {
   try {
     const result = await userAuth.registerUser({
       email: req.body?.email,
@@ -124,6 +125,7 @@ router.post(
   loginIpLimit,
   loginEmailLimit,
   requireLoginFields,
+  requireTurnstile("login"),
   async (req, res, next) => {
     try {
       const session = await userAuth.loginUser({
@@ -168,14 +170,26 @@ router.post("/logout", requireUserSession, requireUserCsrf, (req, res, next) => 
 /** GET /api/auth/me — restores the signed-in account after a refresh. */
 router.get("/me", requireUserSession, (req, res, next) => {
   try {
-    return res.json({ ok: true, user: userAuth.getProfile(req.user.id) });
+    return res.json({
+      ok: true,
+      user: userAuth.getProfile(req.user.id),
+      // The session-bound CSRF token is re-issued here so a page restored by
+      // the cookie (new tab, restarted browser, cleared storage) can write
+      // again without forcing a re-login. Only same-origin JS can read this
+      // response (CORS), and the token is useless without the session cookie.
+      csrfToken: userAuth.sessionCsrfToken(req.userSession),
+    });
   } catch (error) {
     return next(error);
   }
 });
 
 /** POST /api/auth/forgot-password — always generic success. */
-router.post("/forgot-password", sendIpLimit, async (req, res, next) => {
+router.post(
+  "/forgot-password",
+  sendIpLimit,
+  requireTurnstile("password_reset"),
+  async (req, res, next) => {
   try {
     const result = await userAuth.forgotPassword({
       email: req.body?.email,

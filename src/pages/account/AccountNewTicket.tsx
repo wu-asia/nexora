@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertCircle, Loader2, Send } from "lucide-react";
 import SEO from "../../components/SEO";
 import { inputClass } from "../../components/account/AuthShell";
+import TurnstileWidget, { type TurnstileHandle } from "../../components/TurnstileWidget";
 import { createAccountTicket } from "../../api/account";
 import type { FeedbackType } from "../../api/feedback";
 import { useAccount } from "../../context/AccountContext";
@@ -33,6 +34,7 @@ export default function AccountNewTicket() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const captchaRef = useRef<TurnstileHandle>(null);
 
   function validate(): boolean {
     const next: FormErrors = {};
@@ -69,11 +71,14 @@ export default function AccountNewTicket() {
       title: title.trim(),
       description: description.trim(),
       name: name.trim() || undefined,
+      turnstileToken: captchaRef.current?.getToken() || undefined,
     });
     inFlight.current = false;
     setBusy(false);
 
     if (!result.ok) {
+      // Tokens are single-use: re-arm the widget for the next attempt.
+      captchaRef.current?.reset();
       if (result.fields) {
         setErrors({
           type: result.fields.type,
@@ -232,6 +237,12 @@ export default function AccountNewTicket() {
                       <p className="mt-1.5 text-xs text-red-600">{errors.description}</p>
                     )}
                   </div>
+
+                  <TurnstileWidget
+                    ref={captchaRef}
+                    action="ticket_submit"
+                    caption="Ticket submissions are protected by Cloudflare Turnstile."
+                  />
 
                   <button
                     type="submit"

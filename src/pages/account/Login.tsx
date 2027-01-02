@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import SEO from "../../components/SEO";
 import AuthShell, { inputClass } from "../../components/account/AuthShell";
+import TurnstileWidget, { type TurnstileHandle } from "../../components/TurnstileWidget";
 import { loginAccount } from "../../api/account";
 import { useAccount } from "../../context/AccountContext";
 
@@ -30,6 +31,7 @@ export default function Login() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const captchaRef = useRef<TurnstileHandle>(null);
 
   const verified = searchParams.get("verified") === "1";
   const reset = searchParams.get("reset") === "1";
@@ -53,11 +55,17 @@ export default function Login() {
     setBusy(true);
     setError("");
 
-    const result = await loginAccount(cleanEmail, password);
+    const result = await loginAccount(
+      cleanEmail,
+      password,
+      captchaRef.current?.getToken() || undefined
+    );
     inFlight.current = false;
     setBusy(false);
 
     if (!result.ok) {
+      // Tokens are single-use: re-arm the widget for the next attempt.
+      captchaRef.current?.reset();
       if (result.fields) {
         setFieldErrors({
           email: result.fields.email,
@@ -191,6 +199,12 @@ export default function Login() {
                 </p>
               )}
             </div>
+
+            <TurnstileWidget
+              ref={captchaRef}
+              action="login"
+              caption="This sign-in is protected by Cloudflare Turnstile."
+            />
 
             <button
               type="submit"
