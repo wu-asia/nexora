@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { LogOut, ShieldCheck, UserRound, AlertTriangle } from "lucide-react";
 import {
   adminEndImpersonation,
@@ -192,6 +192,7 @@ interface Props {
 
 export default function AdminLayout({ children }: Props) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [admin, setAdmin] = useState<AdminIdentity | null>(null);
   const [permissions, setPermissions] = useState<AdminPermissions | undefined>();
   const [impersonation, setImpersonation] = useState<ImpersonationState | null>(null);
@@ -229,6 +230,15 @@ export default function AdminLayout({ children }: Props) {
       active = false;
     };
   }, [navigate]);
+
+  // On desktop the console uses independent scroll panes, so the global
+  // ScrollToTop component's `window.scrollTo` cannot reset the main column.
+  // Keep the original "top of page on navigation" behaviour without touching
+  // the sidebar's own scroll position (and it is a no-op on mobile).
+  useEffect(() => {
+    const main = document.querySelector(".admin-main");
+    if (main && main.scrollTop !== 0) main.scrollTop = 0;
+  }, [pathname]);
 
   // Countdown and automatic exit once the short-lived impersonation expires.
   useEffect(() => {
@@ -283,7 +293,7 @@ export default function AdminLayout({ children }: Props) {
   });
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="admin-shell min-h-screen bg-slate-950 text-slate-100">
       {impersonation && (
         <div
           role="status"
@@ -345,8 +355,8 @@ export default function AdminLayout({ children }: Props) {
         </div>
       </header>
 
-      <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row">
-        <nav className="flex gap-2 overflow-x-auto lg:w-56 lg:flex-col lg:overflow-visible">
+      <div className="admin-body mx-auto flex max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row">
+        <nav className="admin-nav flex gap-2 overflow-x-auto lg:w-56 lg:flex-col lg:overflow-visible">
           {visibleLinks.map((link, index) => (
             <Fragment key={link.key}>
               {link.group && visibleLinks[index - 1]?.group !== link.group && (
@@ -368,7 +378,7 @@ export default function AdminLayout({ children }: Props) {
             </Fragment>
           ))}
         </nav>
-        <main className="min-w-0 flex-1">
+        <main className="admin-main min-w-0 flex-1">
           {error && (
             <p className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">
               {error}

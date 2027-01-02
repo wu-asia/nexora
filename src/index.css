@@ -98,3 +98,91 @@ body {
   -webkit-text-fill-color: transparent;
   background-clip: text;
 }
+
+/* ---------------------------------------------------------------------------
+   Admin console: independent scroll panes on desktop (>= lg / 1024px).
+
+   Root cause of the linked scrolling: the console had exactly one scroll
+   container — the document. The sidebar had `lg:overflow-visible` and the
+   main column `overflow: visible`; neither had a bounded height, and
+   `overscroll-behavior` was `auto`, so a wheel/touch gesture over either
+   column scrolled the whole page and therefore moved both columns together.
+
+   On desktop the shell becomes a fixed-height, non-scrolling flex column.
+   The body row keeps the original geometry (224px sidebar on the left,
+   flexible main column on the right) but its two children become real
+   scroll containers with their own scrollTop, boundaries and
+   `overscroll-behavior: contain`. Below 1024px none of these rules apply,
+   so the mobile layout and its document scrolling are unchanged.
+   --------------------------------------------------------------------------- */
+@media (min-width: 1024px) {
+  .admin-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh; /* fallback for browsers without dvh */
+    height: 100dvh;
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  .admin-shell > header,
+  .admin-shell > [role="status"] {
+    flex: 0 0 auto;
+  }
+
+  .admin-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: row;
+    width: 100%;
+    max-width: 80rem; /* keep the original max-w-7xl centering */
+    margin-left: auto;
+    margin-right: auto;
+    min-height: 0; /* critical: lets both panes shrink below their content */
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  /* The extra ancestor selectors are deliberate: Tailwind's responsive
+     `lg:overflow-visible` utility is emitted after this file, so a single
+     class selector would lose the cascade and restore linked scrolling. */
+  .admin-shell > .admin-body > .admin-nav,
+  .admin-shell > .admin-body > .admin-main {
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain; /* no scroll chaining to the other column */
+    scroll-behavior: auto; /* neutralise the global smooth-scroll rule */
+  }
+
+  .admin-shell > .admin-body > .admin-nav {
+    flex: 0 0 14rem; /* keep lg:w-56 */
+    overflow-x: hidden;
+  }
+
+  .admin-shell > .admin-body > .admin-main {
+    flex: 1 1 auto;
+    max-width: 100%;
+    overflow-x: auto; /* wide tables keep their own horizontal scroll */
+  }
+
+  .admin-nav::-webkit-scrollbar,
+  .admin-main::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .admin-nav::-webkit-scrollbar-track,
+  .admin-main::-webkit-scrollbar-track {
+    background: #0f172a;
+  }
+
+  .admin-nav::-webkit-scrollbar-thumb,
+  .admin-main::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 4px;
+  }
+}
